@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+
+# Local app data: database, media, frames. Never commit.
+data/
+
+# Secrets and local overrides
+.env
+.env.*
+*.local.json
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
