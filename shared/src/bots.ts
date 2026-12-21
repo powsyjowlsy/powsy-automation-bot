@@ -282,9 +282,9 @@ export const DEFAULT_SEO: SeoParams = {
 export const DEFAULT_SCHEDULER: SchedulerParams = {
   timezone: "Asia/Manila",
   dailySlots: [
+    { time: "00:00", label: "midnight scroll" },
     { time: "12:00", label: "lunch" },
     { time: "18:00", label: "after office" },
-    { time: "20:00", label: "midnight scroll" },
   ],
   activeDays: [0, 1, 2, 3, 4, 5, 6],
   maxPostsPerDay: 3,

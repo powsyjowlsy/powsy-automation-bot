@@ -183,7 +183,7 @@ interface AgyOutcome {
 
 async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<AgyOutcome> {
   const label = "Antigravity CLI (Gemini, experimental)";
-  const signInFix = "Run agy in a terminal once and sign in with your Google AI Pro account. Then press Check again.";
+  const signInFix = "Run agy login in a terminal and sign in with your Google AI Pro account. Then press Test Gemini.";
   const result = (status: EngineCheck["status"], detail: string, fix: string | null = null): AgyOutcome => ({
     check: check("antigravity", label, false, status, detail, fix),
     tested: true,
@@ -202,9 +202,20 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
     );
   }
   if (!opts.deep) {
-    return opts.previousAntigravity
-      ? { check: opts.previousAntigravity, tested: true }
-      : untested("warn", `Found at ${exe}. Not tested yet.`, "Press Check again to send one short test prompt.");
+    if (opts.previousAntigravity) return { check: opts.previousAntigravity, tested: true };
+    // `agy login --status` exits 0 when signed in, 1 otherwise. It sends no prompt.
+    try {
+      const status = await deps.run(exe, { args: ["login", "--status"], timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
+      if (status.exitCode === 1) {
+        return untested("warn", "Antigravity CLI is installed but not signed in.", "Run agy login in a terminal and sign in with your Google AI Pro account.");
+      }
+      if (status.exitCode === 0) {
+        return untested("warn", "Signed in. Not tested yet.", "Press Test Gemini to send one short test prompt.");
+      }
+    } catch {
+      // Fall through to the generic message.
+    }
+    return untested("warn", `Found at ${exe}. Not tested yet.`, "Press Test Gemini to send one short test prompt.");
   }
 
   let res: RunResult;

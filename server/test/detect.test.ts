@@ -14,6 +14,7 @@ interface Fake {
   found?: Record<string, string | null>;
   auth?: RunResult | Error;
   agy?: RunResult;
+  agyLogin?: RunResult;
   whisperInstalled?: boolean;
   whisper?: RunResult;
   calls?: string[];
@@ -34,6 +35,7 @@ function deps(f: Fake = {}): DetectDeps {
         const auth = f.auth ?? result({ stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "private@example.com" }) });
         return auth instanceof Error ? Promise.reject(auth) : Promise.resolve(auth);
       }
+      if (command === "/bin/agy" && options.args[0] === "login") return Promise.resolve(f.agyLogin ?? result({ exitCode: 0 }));
       if (command === "/bin/agy") {
         return Promise.resolve(f.agy ?? result({ stdout: JSON.stringify({ status: "success", response: "OK", error: null }) }));
       }
@@ -136,12 +138,21 @@ describe("detectEngines", () => {
         ...(calls ? { calls } : {}),
       });
 
-    it("does not send a prompt on a quick check", async () => {
+    it("only checks the login on a quick check, never sends a prompt", async () => {
       const calls: string[] = [];
       const r = await detectEngines(withAgy(undefined, calls), quick);
-      expect(calls.some((c) => c.startsWith("/bin/agy"))).toBe(false);
-      expect(byId(r, "antigravity")?.detail).toContain("Not tested yet");
+      expect(calls.filter((c) => c.startsWith("/bin/agy"))).toEqual(["/bin/agy login --status"]);
+      expect(byId(r, "antigravity")?.detail).toBe("Signed in. Not tested yet.");
       expect(r.engines["antigravity-cli"]).toBe(false);
+    });
+
+    it("says when agy is installed but signed out", async () => {
+      const d = deps({
+        found: { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: "/bin/agy" },
+        agyLogin: result({ exitCode: 1 }),
+      });
+      const r = await detectEngines(d, quick);
+      expect(byId(r, "antigravity")?.fix).toContain("agy login");
     });
 
     it("turns Gemini on when a deep check's test prompt works", async () => {
@@ -195,7 +206,7 @@ describe("createEngineMonitor", () => {
     await monitor.run(deep);
     const later = await monitor.run(quick);
     expect(later.engines["antigravity-cli"]).toBe(true);
-    expect(calls.filter((c) => c.startsWith("/bin/agy")).length).toBe(1);
+    expect(calls.filter((c) => c.startsWith("/bin/agy -p")).length).toBe(1);
   });
 
   it("reports every run to the callback", async () => {

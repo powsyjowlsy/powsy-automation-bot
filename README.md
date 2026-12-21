@@ -19,7 +19,7 @@ It runs on your own computer (Windows or macOS) and uses no paid API keys, only:
 | Node.js 22.13 or newer (LTS). No C++ build tools needed | https://nodejs.org |
 | FFmpeg and ffprobe on your PATH | macOS: `brew install ffmpeg`. Windows: `winget install Gyan.FFmpeg` |
 | Claude Code, signed in with your Pro account | Use the native installer: https://code.claude.com/docs/en/setup. On Windows the app needs `claude.exe`; the npm `.cmd` shim is not supported |
-| Antigravity CLI (optional) | Sign in once by running `agy` in a terminal. Then press **Test Gemini** in the app |
+| Antigravity CLI (optional) | Install from https://antigravity.google/docs/cli/install, then sign in once with `agy login`. Then press **Test Gemini** in the app |
 | faster-whisper (optional) | Goes in its own Python 3.12 environment inside the data folder, so your own Python is untouched. The AI Engines card shows the exact `uv` commands |
 | Claude in Chrome extension | Needed for posting |
 
