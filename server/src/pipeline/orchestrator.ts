@@ -157,7 +157,11 @@ export class Pipeline {
     const params = loadAllBotParams(db);
     if (enabledPlatforms(params.posting).length === 0) throw new PipelineRequestError(400, "Turn on at least one platform in Posting settings.");
     const now = this.deps.now();
+    // A video picked again after it failed starts over, so the Loader takes it.
+    const retried = videoIds.map((v) => getVideo(db, v)).filter((v): v is StoredVideo => v?.status === "failed");
+    for (const v of retried) setVideoStatus(db, v.id, "queued", now);
     const id = createBatch(db, { videoIds, manager: params.manager, affiliateMode: loadAppSettings(db).affiliateMode }, now);
+    for (const v of retried) this.log("loader", "info", "queued", `${v.originalName} failed before; trying it again.`, v.id);
     this.log("manager", "info", "started", `Batch started with ${videoIds.length} video${videoIds.length === 1 ? "" : "s"} (${params.manager.executionMode}, AI call budget ${params.manager.maxCliCallsPerBatch}).`);
     this.enqueueStage(id, "loader");
     return this.mustGetBatch(id);

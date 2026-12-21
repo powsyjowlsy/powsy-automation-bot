@@ -10,7 +10,7 @@ import { DEFAULT_LOADER, DEFAULT_MANAGER, DEFAULT_POSTING, DEFAULT_SEO, type Bat
 import { appendLog, eventsAfter } from "../src/db/botLog.js";
 import { resolveInside } from "../src/media/paths.js";
 import { ingestUpload } from "../src/media/upload.js";
-import { captionsFor as storedCaptions, getTranscript, getVideo } from "../src/media/videos.js";
+import { captionsFor as storedCaptions, getTranscript, getVideo, setVideoStatus } from "../src/media/videos.js";
 import { PipelineRequestError } from "../src/pipeline/orchestrator.js";
 import { postsForVideos } from "../src/pipeline/posts.js";
 import { jobsForBatch } from "../src/pipeline/queue.js";
@@ -111,6 +111,15 @@ describe("pipeline", () => {
     expect(h.pipeline.markHanded(batch.id)).toBe(1);
     expect(postsForVideos(h.db, [id]).map((p) => `${p.platform}:${p.status}`)).toEqual(["tiktok:handed", "instagram:planned"]);
     expect(h.pipeline.markHanded(batch.id)).toBe(0);
+  });
+
+  it("runs a failed video again when it is picked for Run selected", async () => {
+    const id = await load();
+    setVideoStatus(h.db, id, "failed", h.clock);
+    const batch = await h.pipeline.startBatch([id]);
+    await drain();
+    expect(h.pipeline.mustGetBatch(batch.id)).toMatchObject({ state: "done" });
+    expect(getVideo(h.db, id)?.status).toBe("ready");
   });
 
   it("refuses to mark posts of a batch that hasn't passed its audit", async () => {

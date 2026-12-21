@@ -39,8 +39,11 @@ export interface ServerDeps {
   readonly sse?: StreamOptions;
 }
 
-/** refresh=1 re-runs the checks; deep=1 also sends Antigravity one test prompt. */
-const EnginesQuerySchema = z.object({ refresh: z.enum(["0", "1"]).optional(), deep: z.enum(["0", "1"]).optional() });
+/**
+ * Re-running the checks is a POST, so it needs the session token: a deep check sends
+ * Antigravity one test prompt, and other websites must not be able to spend that quota.
+ */
+const EngineCheckSchema = z.strictObject({ deep: z.boolean().optional() });
 const BotParamsSchema = z.object({ id: BotIdSchema });
 const IdParamsSchema = z.object({ id: z.string().regex(/^[A-Za-z0-9-]{1,64}$/) });
 const LogQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) });
@@ -70,12 +73,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   app.get("/api/session", (_req, reply) => reply.send({ app: APP_NAME, token: deps.token }));
 
+  /** The last report. Runs the quick check (no test prompt) only when there is none yet. */
   app.get("/api/engines", async (req, reply) => {
-    const query = EnginesQuerySchema.safeParse(req.query);
-    if (!query.success) return reply.code(400).send({ error: "Bad query." });
-    const deep = query.data.deep === "1";
-    const latest = deps.engines.latest();
-    return query.data.refresh === "1" || deep || latest === null ? deps.engines.run({ deep }) : latest;
+    const query = req.query as Record<string, unknown>;
+    if ("refresh" in query || "deep" in query) return reply.code(400).send({ error: "Run the checks with POST /api/engines/check." });
+    return deps.engines.latest() ?? deps.engines.run({ deep: false });
+  });
+
+  app.post("/api/engines/check", async (req, reply) => {
+    const body = EngineCheckSchema.safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: "The request is not valid.", issues: issuesOf(body.error) });
+    return deps.engines.run({ deep: body.data.deep === true });
   });
 
   /* ---------- Bots and app settings ---------- */

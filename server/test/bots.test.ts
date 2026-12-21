@@ -42,6 +42,11 @@ describe("SEO captions", () => {
     expect(r.captions[0]?.hashtags).toEqual(["#eco"]);
   });
 
+  it("adds the disclosure when the caption only has a longer tag that starts with it", () => {
+    const r = finalizeCaptions({ posts: [{ platform: "tiktok", caption: "Weekend #adventure time", hashtags: [] }] }, DEFAULT_SEO, ["tiktok"], AFFILIATE);
+    expect(r.captions[0]?.caption).toBe("#ad Weekend #adventure time\nhttps://shop.example/r/abc");
+  });
+
   it("writes a code as Code: when it is not a link", () => {
     const r = finalizeCaptions({ posts: [{ platform: "tiktok", caption: "#AD Promo", hashtags: [] }] }, DEFAULT_SEO, ["tiktok"], { ...AFFILIATE, affiliateUrlOrCode: "POWSY10" });
     expect(r.captions[0]?.caption).toBe("#AD Promo\nCode: POWSY10");
@@ -158,6 +163,56 @@ describe("Manager audit", () => {
     expect(audit({ affiliate: AFFILIATE }).findings.filter((f) => f.check === "checkAffiliateDisclosure").length).toBe(3);
     expect(audit({ affiliate: null }).ok).toBe(true);
     expect(audit({ affiliate: AFFILIATE, manager: { ...DEFAULT_MANAGER, checks: { ...DEFAULT_MANAGER.checks, checkAffiliateDisclosure: false } } }).ok).toBe(true);
+  });
+
+  it("doesn't count a longer tag as the disclosure", () => {
+    const r = audit({
+      affiliate: AFFILIATE,
+      captions: [
+        { videoId: "v1", platform: "tiktok", caption: "#ad First", hashtags: [] },
+        { videoId: "v2", platform: "tiktok", caption: "Second #adventure", hashtags: [] },
+        { videoId: "v3", platform: "tiktok", caption: "Third (#AD)", hashtags: [] },
+      ],
+    });
+    expect(r.findings.filter((f) => f.check === "checkAffiliateDisclosure" && f.severity === "blocking").map((f) => f.videoId)).toEqual(["v2"]);
+  });
+
+  it("checks only the captions of platforms being posted to", () => {
+    const r = audit({
+      affiliate: AFFILIATE,
+      captions: [
+        { videoId: "v1", platform: "tiktok", caption: "#ad First", hashtags: [] },
+        { videoId: "v2", platform: "tiktok", caption: "#ad Second", hashtags: [] },
+        { videoId: "v3", platform: "tiktok", caption: "#ad Third", hashtags: [] },
+        { videoId: "v1", platform: "instagram", caption: "Old copy", hashtags: [] },
+        { videoId: "v2", platform: "instagram", caption: "Old copy", hashtags: [] },
+      ],
+    });
+    expect(r.findings.filter((f) => f.check !== "checkAffiliateDisclosure" || f.severity === "blocking")).toEqual([]);
+    expect(r.ok).toBe(true);
+  });
+
+  it("lets the other videos go ahead when one failed", () => {
+    const r = audit({
+      videos: [
+        { id: "v1", originalName: "one.mp4", status: "ready" },
+        { id: "v2", originalName: "two.mp4", status: "failed" },
+        { id: "v3", originalName: "three.mp4", status: "ready" },
+      ],
+      captions: [
+        { videoId: "v1", platform: "tiktok", caption: "First", hashtags: [] },
+        { videoId: "v3", platform: "tiktok", caption: "Third", hashtags: [] },
+      ],
+      posts: [
+        { videoId: "v1", platform: "tiktok", scheduledAtUtc: LATER },
+        { videoId: "v3", platform: "tiktok", scheduledAtUtc: new Date(LATER.getTime() + 3600_000) },
+      ],
+      missingFiles: new Set(["v2"]),
+      manager: { ...DEFAULT_MANAGER, warnOnSlotVideoMismatch: false },
+    });
+    expect(r.ok).toBe(true);
+    expect(checksOf(r)).toEqual(["warning:pipeline"]);
+    expect(r.findings[0]?.message).toContain("two.mp4");
   });
 
   it("warns when slots outnumber videos", () => {

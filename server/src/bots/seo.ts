@@ -140,8 +140,15 @@ export function fullPostText(caption: string, hashtags: readonly string[]): stri
   return hashtags.length === 0 ? caption : `${caption}\n\n${hashtags.join(" ")}`;
 }
 
-function containsCi(text: string, needle: string): boolean {
-  return text.toLowerCase().includes(needle.toLowerCase());
+/**
+ * True when `text` holds the disclosure as a whole tag, any case: "#ad" counts in
+ * "#AD Promo" and "(#ad)", but not inside "#adventure".
+ */
+export function hasDisclosure(text: string, disclosure: string): boolean {
+  const tag = disclosure.trim();
+  if (tag.length === 0) return true;
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "iu").test(text);
 }
 
 export function finalizeCaptions(
@@ -170,7 +177,7 @@ export function finalizeCaptions(
 
     if (affiliate !== null) {
       const disclosure = affiliate.disclosureTag;
-      if (!containsCi(caption, disclosure)) caption = `${disclosure} ${caption}`;
+      if (!hasDisclosure(caption, disclosure)) caption = `${disclosure} ${caption}`;
       const dup = normalizeHashtag(disclosure)?.toLowerCase();
       if (dup !== undefined) {
         const at = tags.findIndex((t) => t.toLowerCase() === dup);

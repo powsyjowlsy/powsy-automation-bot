@@ -186,7 +186,6 @@ export interface ApiDeps {
 
 /** cached: last result. refresh: run the checks again. deep: also send Antigravity one test prompt. */
 export type EngineCheckMode = "cached" | "refresh" | "deep";
-const ENGINE_QUERY: Record<EngineCheckMode, string> = { cached: "", refresh: "?refresh=1", deep: "?deep=1" };
 
 export type UploadProgress = (fraction: number) => void;
 
@@ -300,8 +299,10 @@ export function createApi(deps: ApiDeps) {
   }
 
   return {
+    /** Reading the last report is a GET; running the checks again is a write, with the token. */
     fetchEngines: (mode: EngineCheckMode, signal?: AbortSignal): Promise<EngineReport> => {
-      return getJson(`/api/engines${ENGINE_QUERY[mode]}`, EngineReportSchema, signal);
+      if (mode === "cached") return getJson("/api/engines", EngineReportSchema, signal);
+      return write("POST", "/api/engines/check", { deep: mode === "deep" }, EngineReportSchema);
     },
 
     fetchBots: async (signal?: AbortSignal): Promise<BotSummary[]> => {

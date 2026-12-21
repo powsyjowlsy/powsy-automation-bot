@@ -9,7 +9,7 @@ import {
   type SeoParams,
   type VideoStatus,
 } from "@powsy/shared";
-import { effectiveMaxChars, fullPostText } from "./seo.js";
+import { effectiveMaxChars, fullPostText, hasDisclosure } from "./seo.js";
 import { toLocal, weekday } from "./zonedTime.js";
 
 /*
@@ -61,21 +61,29 @@ function normalizeCopy(text: string): string {
 }
 
 export function auditBatch(input: AuditInput): ManagerAuditReport {
-  const { manager, videos, platforms } = input;
+  const { manager, platforms } = input;
+  const videos = input.videos.filter((v) => v.status !== "failed");
+  // Captions of platforms that are switched off are not posted, so they are not checked.
+  const captions = input.captions.filter((c) => platforms.includes(c.platform) && videos.some((v) => v.id === c.videoId));
   const findings: AuditFinding[] = [];
   const add = (severity: AuditFinding["severity"], check: string, message: string, videoId: string | null = null, platform: Platform | null = null): void => {
     findings.push({ severity, check, message: clip(message), videoId, platform });
   };
-  const nameOf = new Map(videos.map((v) => [v.id, v.originalName]));
+  const nameOf = new Map(input.videos.map((v) => [v.id, v.originalName]));
   const captionOf = (videoId: string, platform: Platform): AuditCaption | undefined =>
-    input.captions.find((c) => c.videoId === videoId && c.platform === platform);
+    captions.find((c) => c.videoId === videoId && c.platform === platform);
   const postOf = (videoId: string, platform: Platform): AuditPost | undefined =>
     input.posts.find((p) => p.videoId === videoId && p.platform === platform);
 
-  if (videos.length === 0) add("blocking", "pipeline", "This batch has no videos.");
+  if (input.videos.length === 0) add("blocking", "pipeline", "This batch has no videos.");
 
-  for (const v of videos) {
-    if (v.status === "failed") add("blocking", "pipeline", `${v.originalName} failed in an earlier step. See the Bot log.`, v.id);
+  // A failed video is left out of this batch's posts, as the pipeline already did; the
+  // others can still go out. Only a batch where every video failed is blocked.
+  const everyFailed = input.videos.length > 0 && input.videos.every((v) => v.status === "failed");
+  for (const v of input.videos) {
+    if (v.status === "failed") {
+      add(everyFailed ? "blocking" : "warning", "pipeline", `${v.originalName} failed in an earlier step and is left out. See the Bot log.`, v.id);
+    }
     if (v.status === "needs_review") add("warning", "pipeline", `${v.originalName} needs your review before posting.`, v.id);
   }
 
@@ -122,7 +130,7 @@ export function auditBatch(input: AuditInput): ManagerAuditReport {
 
   if (manager.checks.checkDuplicateCopy) {
     const byCopy = new Map<string, AuditCaption[]>();
-    for (const c of input.captions) {
+    for (const c of captions) {
       const k = normalizeCopy(c.caption);
       if (k.length === 0) continue;
       byCopy.set(k, [...(byCopy.get(k) ?? []), c]);
@@ -136,9 +144,8 @@ export function auditBatch(input: AuditInput): ManagerAuditReport {
   }
 
   if (manager.checks.checkAffiliateDisclosure && input.affiliate !== null) {
-    const tag = input.affiliate.disclosureTag.toLowerCase();
-    for (const c of input.captions) {
-      if (!c.caption.toLowerCase().includes(tag)) {
+    for (const c of captions) {
+      if (!hasDisclosure(c.caption, input.affiliate.disclosureTag)) {
         add("blocking", "checkAffiliateDisclosure", `The ${c.platform} caption for ${nameOf.get(c.videoId) ?? c.videoId} lacks the disclosure ${input.affiliate.disclosureTag}.`, c.videoId, c.platform);
       }
     }
