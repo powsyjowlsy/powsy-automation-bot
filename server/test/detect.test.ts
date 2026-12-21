@@ -158,7 +158,7 @@ describe("detectEngines", () => {
     it("turns Gemini on when a deep check's test prompt works", async () => {
       const calls: string[] = [];
       const r = await detectEngines(withAgy(undefined, calls), deep);
-      expect(calls).toContain("/bin/agy -p Reply with only the word OK. --output-format json");
+      expect(calls).toContain("/bin/agy -p Reply with only the word OK. --output-format json --no-server");
       expect(byId(r, "antigravity")?.status).toBe("ok");
       expect(r.engines["antigravity-cli"]).toBe(true);
     });

@@ -37,6 +37,9 @@ export interface DetectOptions {
 }
 
 const CLAUDE_SETUP_URL = "https://code.claude.com/docs/en/setup";
+/** Arguments for a one-shot headless agy prompt. Phase 2 jobs use the same base flags. */
+export const AGY_PROMPT_ARGS = (prompt: string): string[] => ["-p", prompt, "--output-format", "json", "--no-server"];
+
 const AGY_ISSUE_URL = "https://github.com/google-antigravity/antigravity-cli/issues/76";
 const SMALL_OUTPUT = 64 * 1024;
 
@@ -221,7 +224,9 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
   let res: RunResult;
   try {
     res = await deps.run(exe, {
-      args: ["-p", "Reply with only the word OK.", "--output-format", "json"],
+      // --no-server: run standalone. Without it agy attaches to the Antigravity app's
+      // background server when one is running, which hangs when no terminal is attached.
+      args: AGY_PROMPT_ARGS("Reply with only the word OK."),
       timeoutMs: 90_000,
       maxOutputBytes: 256 * 1024,
       stdin: "",
@@ -229,7 +234,13 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
   } catch {
     return result("warn", "agy could not be started.", signInFix);
   }
-  if (res.timedOut) return result("warn", "The test prompt timed out after 90 seconds.", signInFix);
+  if (res.timedOut) {
+    return result(
+      "warn",
+      "The test prompt timed out after 90 seconds.",
+      "Check that agy works in a terminal, update Antigravity CLI if needed, then press Test Gemini.",
+    );
+  }
   if (res.stdout.trim().length === 0) {
     return result(
       "warn",
