@@ -3,6 +3,7 @@ import {
   BOT_IDS,
   BOT_REGISTRY,
   ClaudeHandoffPayloadSchema,
+  EventKindSchema,
   DEFAULT_EDITOR,
   DEFAULT_POSTING,
   DEFAULT_RVS,
@@ -10,6 +11,7 @@ import {
   DEFAULT_SEO,
   EditorParamsSchema,
   LoaderParamsSchema,
+  PostStatusSchema,
   PostingParamsSchema,
   RvsParamsSchema,
   SchedulerParamsSchema,
@@ -122,5 +124,15 @@ describe("handoff payload", () => {
       promptText: "Upload these posts.",
     });
     expect(ok.success).toBe(true);
+  });
+});
+
+describe("statuses", () => {
+  it("knows every post status the server stores", () => {
+    for (const s of ["planned", "ready", "handed", "posted", "failed"]) expect(PostStatusSchema.parse(s)).toBe(s);
+  });
+
+  it("has a note kind for log lines that change no bot's state", () => {
+    expect(EventKindSchema.parse("note")).toBe("note");
   });
 });

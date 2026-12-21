@@ -9,7 +9,6 @@ import {
   type BotParamsMap,
   type ClaudeHandoffPayload,
   type EngineReport,
-  type EventKind,
   type LogLevel,
   type LogSource,
   type MediaUnderstanding,
@@ -17,8 +16,8 @@ import {
   type PostingParams,
   type Transcript,
 } from "@powsy/shared";
-import { appendLog } from "../db/botLog.js";
-import { buildHandoff } from "../bots/posting.js";
+import { appendLog, type StoredKind } from "../db/botLog.js";
+import { buildHandoff, type HandoffItem } from "../bots/posting.js";
 import { auditBatch } from "../bots/manager.js";
 import { allocateSlots } from "../bots/scheduler.js";
 import {
@@ -119,7 +118,8 @@ export class Pipeline {
     );
   }
 
-  private log(bot: LogSource, level: LogLevel, kind: EventKind, message: string, videoId: string | null = null): void {
+  /** `kind` null writes a note: a line that changes no bot's state. */
+  private log(bot: LogSource, level: LogLevel, kind: StoredKind | null, message: string, videoId: string | null = null): void {
     appendLog(this.deps.db, { bot, level, kind, message, videoId }, this.deps.now());
   }
 
@@ -157,7 +157,11 @@ export class Pipeline {
     const params = loadAllBotParams(db);
     if (enabledPlatforms(params.posting).length === 0) throw new PipelineRequestError(400, "Turn on at least one platform in Posting settings.");
     const now = this.deps.now();
+    // A video picked again after it failed starts over, so the Loader takes it.
+    const retried = videoIds.map((v) => getVideo(db, v)).filter((v): v is StoredVideo => v?.status === "failed");
+    for (const v of retried) setVideoStatus(db, v.id, "queued", now);
     const id = createBatch(db, { videoIds, manager: params.manager, affiliateMode: loadAppSettings(db).affiliateMode }, now);
+    for (const v of retried) this.log("loader", "info", "queued", `${v.originalName} failed before; trying it again.`, v.id);
     this.log("manager", "info", "started", `Batch started with ${videoIds.length} video${videoIds.length === 1 ? "" : "s"} (${params.manager.executionMode}, AI call budget ${params.manager.maxCliCallsPerBatch}).`);
     this.enqueueStage(id, "loader");
     return this.mustGetBatch(id);
@@ -186,8 +190,8 @@ export class Pipeline {
     }
     setBatchProgress(db, batchId, stage, "running", now);
     if (stage === "seo") {
-      this.log("editor", "info", "progress", "Video Editor arrives in phase 5. Clips go on unchanged.");
-      this.log("rvs", "info", "progress", "RVS Revise arrives in phase 5. Nothing to review yet.");
+      this.log("editor", "info", null, "Video Editor arrives in phase 5. Clips go on unchanged.");
+      this.log("rvs", "info", null, "RVS Revise arrives in phase 5. Nothing to review yet.");
     }
     if (PER_VIDEO.has(stage)) {
       const live = batchVideoIds(db, batchId).filter((v) => getVideo(db, v)?.status !== "failed");
@@ -505,20 +509,31 @@ export class Pipeline {
 
   /* ---------- Posting ---------- */
 
-  handoff(batchId: string): ClaudeHandoffPayload {
+  /**
+   * The posts Hand to Claude lists: planned, timed, on an enabled platform, with a video and a
+   * caption. Mark as handed uses the same list, so it never marks a post that wasn't handed over.
+   */
+  private handoffPosts(batchId: string): { postIds: string[]; items: HandoffItem[]; params: BotParamsMap; batch: Batch } {
     const { db } = this.deps;
     const batch = this.mustGetBatch(batchId);
     if (batch.state !== "done" || batch.audit === null) throw new PipelineRequestError(409, "The batch hasn't finished its audit yet.");
     if (!batch.audit.ok) throw new PipelineRequestError(409, "The audit found blocking problems. Fix them and run the batch again.");
     const params = loadAllBotParams(db);
     const platforms = new Set(enabledPlatforms(params.posting));
+    const postIds: string[] = [];
     const items = postsForVideos(db, batch.videoIds).flatMap((p) => {
       if (p.batchId !== batch.id || p.status !== "planned" || p.scheduledAtUtc === null || !platforms.has(p.platform)) return [];
       const video = getVideo(db, p.videoId);
       const caption = captionsFor(db, p.videoId).find((c) => c.platform === p.platform);
       if (video === null || caption === undefined) return [];
+      postIds.push(p.id);
       return [{ platform: p.platform, filePath: video.storedPath, caption: caption.caption, hashtags: caption.hashtags, scheduledAtUtc: p.scheduledAtUtc, visibility: p.visibility ?? params.posting.defaultVisibility }];
     });
+    return { postIds, items, params, batch };
+  }
+
+  handoff(batchId: string): ClaudeHandoffPayload {
+    const { items, params, batch } = this.handoffPosts(batchId);
     if (items.length === 0) throw new PipelineRequestError(409, "Nothing is left to post from this batch.");
     return buildHandoff({
       generatedAt: this.deps.now(),
@@ -530,8 +545,8 @@ export class Pipeline {
   }
 
   markHanded(batchId: string): number {
-    this.mustGetBatch(batchId);
-    const n = markHanded(this.deps.db, batchId, this.deps.now());
+    const { postIds } = this.handoffPosts(batchId);
+    const n = markHanded(this.deps.db, batchId, postIds, this.deps.now());
     this.log("posting", "info", "done", `${n} post${n === 1 ? "" : "s"} marked as handed to Claude.`);
     return n;
   }

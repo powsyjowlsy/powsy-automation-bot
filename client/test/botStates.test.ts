@@ -43,9 +43,14 @@ describe("deriveBotStates", () => {
     expect(Object.values(s).every((v) => v === "idle")).toBe(true);
   });
 
+  it("lets notes leave a bot's state as it was", () => {
+    const s = deriveBotStates([ev(1, "seo", "started"), ev(2, "seo", "note"), ev(3, "editor", "note")], batch);
+    expect(s.seo).toBe("working");
+    expect(s.editor).toBe("idle");
+  });
+
   it("shows nobody working once the batch is not running", () => {
-    // The server streams kindless info lines (for example "settings saved") as progress, and the
-    // phase-5 bots log one progress line and nothing after it. Neither means work is going on.
+    // A batch that failed or stopped mid-stage leaves a progress line with no end.
     for (const state of ["done", "failed", "waiting"] as const) {
       const s = deriveBotStates([ev(1, "editor", "progress"), ev(2, "seo", "done"), ev(3, "scheduler", "failed")], { createdAt: BATCH_AT, state });
       expect(s.editor).toBe("idle");

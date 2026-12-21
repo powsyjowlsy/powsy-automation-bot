@@ -7,10 +7,10 @@ import { Readable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_LOADER, DEFAULT_MANAGER, DEFAULT_POSTING, DEFAULT_SEO, type Batch, type PipelineEvent } from "@powsy/shared";
-import { appendLog } from "../src/db/botLog.js";
+import { appendLog, eventsAfter } from "../src/db/botLog.js";
 import { resolveInside } from "../src/media/paths.js";
 import { ingestUpload } from "../src/media/upload.js";
-import { captionsFor as storedCaptions, getTranscript, getVideo } from "../src/media/videos.js";
+import { captionsFor as storedCaptions, getTranscript, getVideo, setVideoStatus } from "../src/media/videos.js";
 import { PipelineRequestError } from "../src/pipeline/orchestrator.js";
 import { postsForVideos } from "../src/pipeline/posts.js";
 import { jobsForBatch } from "../src/pipeline/queue.js";
@@ -96,6 +96,38 @@ describe("pipeline", () => {
     expect(h.pipeline.markHanded(batch.id)).toBe(2);
     expect(() => h.pipeline.handoff(batch.id)).toThrow(/Nothing is left/);
     expect(h.db.prepare("SELECT count(*) AS n FROM cli_calls").get()?.["n"]).toBe(2);
+    // The phase-5 bots pass clips through: their lines are notes, not work in progress.
+    const kinds = eventsAfter(h.db, 0, 500).filter((e) => e.bot === "editor" || e.bot === "rvs").map((e) => e.kind);
+    expect(kinds).toEqual(["note", "note"]);
+  });
+
+  it("marks as handed only the posts Hand to Claude lists", async () => {
+    const id = await load();
+    const batch = await h.pipeline.startBatch([id]);
+    await drain();
+    // Instagram is switched off after the run, so the handoff no longer lists it.
+    expect(saveBotSettings(h.db, "posting", DEFAULT_POSTING).ok).toBe(true);
+    expect(h.pipeline.handoff(batch.id).posts.map((p) => p.platform)).toEqual(["tiktok"]);
+    expect(h.pipeline.markHanded(batch.id)).toBe(1);
+    expect(postsForVideos(h.db, [id]).map((p) => `${p.platform}:${p.status}`)).toEqual(["tiktok:handed", "instagram:planned"]);
+    expect(h.pipeline.markHanded(batch.id)).toBe(0);
+  });
+
+  it("runs a failed video again when it is picked for Run selected", async () => {
+    const id = await load();
+    setVideoStatus(h.db, id, "failed", h.clock);
+    const batch = await h.pipeline.startBatch([id]);
+    await drain();
+    expect(h.pipeline.mustGetBatch(batch.id)).toMatchObject({ state: "done" });
+    expect(getVideo(h.db, id)?.status).toBe("ready");
+  });
+
+  it("refuses to mark posts of a batch that hasn't passed its audit", async () => {
+    saveBotSettings(h.db, "manager", { ...DEFAULT_MANAGER, executionMode: "step-by-step" });
+    const id = await load();
+    const batch = await h.pipeline.startBatch([id]);
+    await drain();
+    expect(() => h.pipeline.markHanded(batch.id)).toThrow(/hasn't finished its audit/);
   });
 
   it("falls back to Claude on still frames when Gemini isn't ready", async () => {

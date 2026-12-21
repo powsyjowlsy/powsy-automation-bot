@@ -2,7 +2,8 @@ import { z } from "zod";
 import { VisibilitySchema } from "./bots.js";
 import { PlatformSchema } from "./platforms.js";
 
-export const PostStatusSchema = z.enum(["planned", "handed", "posted", "failed"]);
+/** "ready" is stored by the server (posts table) but not set by any bot yet. */
+export const PostStatusSchema = z.enum(["planned", "ready", "handed", "posted", "failed"]);
 export type PostStatus = z.infer<typeof PostStatusSchema>;
 
 export const ScheduledPostSchema = z.object({

@@ -20,6 +20,9 @@ export interface LogEntry {
   readonly videoId: string | null;
 }
 
+/** The kinds the bot_log table can hold. A note is stored as no kind. */
+export type StoredKind = Exclude<EventKind, "note">;
+
 const RowSchema = z.object({
   id: z.number().int(),
   at: z.string(),
@@ -27,7 +30,7 @@ const RowSchema = z.object({
   level: LogLevelSchema,
   message: z.string(),
   video_id: z.string().nullable(),
-  kind: EventKindSchema.nullable(),
+  kind: EventKindSchema.exclude(["note"]).nullable(),
 });
 
 const MAX_MESSAGE = 2000;
@@ -45,7 +48,7 @@ export interface AppendInput {
   readonly level: LogLevel;
   readonly message: string;
   readonly videoId?: string | null;
-  readonly kind?: EventKind;
+  readonly kind?: StoredKind | null;
 }
 
 /** Writes one log line and returns its id, or null when the message was blank. */
@@ -71,10 +74,13 @@ export function recentLogs(db: Db, limit: number): LogEntry[] {
     .map((r) => ({ id: r.id, at: r.at, bot: r.bot, level: r.level, message: r.message, videoId: r.video_id }));
 }
 
-/** Lines written before the kind column existed get one from their level. */
-function kindFor(level: LogLevel, kind: EventKind | null): EventKind {
+/**
+ * A line with no kind gets one from its level. An info line with no kind is a note: settings
+ * saves, switches and lines written before the kind column existed say nothing about work.
+ */
+function kindFor(level: LogLevel, kind: StoredKind | null): EventKind {
   if (kind !== null) return kind;
-  return level === "error" ? "failed" : level === "warn" ? "warning" : "progress";
+  return level === "error" ? "failed" : level === "warn" ? "warning" : "note";
 }
 
 /** Events after `afterId`, oldest first, at most `limit` (1..500). Used to resume an SSE stream. */

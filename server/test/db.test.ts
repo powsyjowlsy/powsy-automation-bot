@@ -86,6 +86,15 @@ describe("bot log", () => {
     appendLog(db, { bot: "system", level: "info", message: "'); DROP TABLE bot_log; --" });
     expect(recentLogs(db, 5)[0]?.message).toBe("'); DROP TABLE bot_log; --");
   });
+
+  it("streams a kindless info line as a note, so it changes no bot's state", () => {
+    runMigrations(db);
+    appendLog(db, { bot: "seo", level: "info", message: "SEO Caption settings saved." });
+    appendLog(db, { bot: "seo", level: "warn", message: "careful" });
+    appendLog(db, { bot: "seo", level: "error", message: "broke" });
+    appendLog(db, { bot: "seo", level: "info", kind: "progress", message: "working" });
+    expect(eventsAfter(db, 0, 10).map((e) => e.kind)).toEqual(["note", "warning", "failed", "progress"]);
+  });
 });
 
 describe("logEngineReport", () => {

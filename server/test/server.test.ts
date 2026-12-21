@@ -71,12 +71,18 @@ describe("local guard", () => {
     expect(res.headers["access-control-allow-origin"]).toBeUndefined();
   });
 
-  it("re-runs checks only on refresh=1 or deep=1 and rejects other values", async () => {
-    await app.inject({ method: "GET", url: "/api/engines", headers: { host: HOST } });
-    await app.inject({ method: "GET", url: "/api/engines?refresh=1", headers: { host: HOST } });
-    await app.inject({ method: "GET", url: "/api/engines?deep=1", headers: { host: HOST } });
+  it("re-runs checks only on a POST with the token, so other sites can't spend quota", async () => {
+    const write = { host: HOST, origin: `http://${HOST}`, [TOKEN_HEADER]: TOKEN, "content-type": "application/json" };
+    for (const url of ["/api/engines?refresh=1", "/api/engines?deep=1"]) {
+      expect((await app.inject({ method: "GET", url, headers: { host: HOST } })).statusCode).toBe(400);
+    }
+    const crossSite = await app.inject({ method: "POST", url: "/api/engines/check", headers: { host: HOST, origin: "https://evil.example", "content-type": "application/json" }, payload: { deep: true } });
+    expect(crossSite.statusCode).toBe(403);
+    expect(runs).toEqual([]);
+    expect((await app.inject({ method: "POST", url: "/api/engines/check", headers: write, payload: {} })).json()).toEqual(report);
+    await app.inject({ method: "POST", url: "/api/engines/check", headers: write, payload: { deep: true } });
     expect(runs).toEqual([false, true]);
-    const bad = await app.inject({ method: "GET", url: "/api/engines?refresh=yes", headers: { host: HOST } });
+    const bad = await app.inject({ method: "POST", url: "/api/engines/check", headers: write, payload: { deep: "yes" } });
     expect(bad.statusCode).toBe(400);
   });
 

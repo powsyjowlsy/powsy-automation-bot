@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PlatformSchema, VisibilitySchema, type Platform, type Visibility } from "@powsy/shared";
+import { PlatformSchema, PostStatusSchema, VisibilitySchema, type Platform, type PostStatus, type Visibility } from "@powsy/shared";
 import { z } from "zod";
 import type { Db } from "../db/database.js";
 
@@ -8,7 +8,7 @@ const PostRowSchema = z.object({
   video_id: z.string(),
   platform: PlatformSchema,
   scheduled_at_utc: z.string().nullable(),
-  status: z.enum(["planned", "ready", "handed", "posted", "failed"]),
+  status: PostStatusSchema,
   timezone: z.string().nullable(),
   local_label: z.string().nullable(),
   visibility: VisibilitySchema.nullable(),
@@ -20,7 +20,7 @@ export interface StoredPost {
   readonly videoId: string;
   readonly platform: Platform;
   readonly scheduledAtUtc: Date | null;
-  readonly status: z.infer<typeof PostRowSchema>["status"];
+  readonly status: PostStatus;
   readonly timezone: string | null;
   readonly localLabel: string | null;
   readonly visibility: Visibility | null;
@@ -86,11 +86,16 @@ export function postsForVideos(db: Db, videoIds: readonly string[]): StoredPost[
   return db.prepare(`SELECT ${COLUMNS} FROM posts WHERE video_id IN (${marks}) ORDER BY scheduled_at_utc, platform`).all(...videoIds).map(toPost);
 }
 
-/** Marks the batch's planned posts as handed to Claude. Returns how many changed. */
-export function markHanded(db: Db, batchId: string, now: Date): number {
+/**
+ * Marks the given posts of a batch as handed to Claude, if they are still planned.
+ * Returns how many changed.
+ */
+export function markHanded(db: Db, batchId: string, postIds: readonly string[], now: Date): number {
+  if (postIds.length === 0) return 0;
   const at = now.toISOString();
+  const marks = postIds.map(() => "?").join(",");
   const res = db
-    .prepare("UPDATE posts SET status = 'handed', handed_at = ?, updated_at = ? WHERE batch_id = ? AND status = 'planned' AND scheduled_at_utc IS NOT NULL")
-    .run(at, at, batchId);
+    .prepare(`UPDATE posts SET status = 'handed', handed_at = ?, updated_at = ? WHERE batch_id = ? AND status = 'planned' AND id IN (${marks})`)
+    .run(at, at, batchId, ...postIds);
   return Number(res.changes);
 }
