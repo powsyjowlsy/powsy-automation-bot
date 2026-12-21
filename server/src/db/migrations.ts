@@ -130,6 +130,31 @@ CREATE TABLE bot_log (
 CREATE INDEX bot_log_at ON bot_log(at);
 `,
   },
+  {
+    id: 2,
+    name: "bot settings and transcripts",
+    // Bot ids are plain text here and checked against the registry in @powsy/shared,
+    // so a new bot needs no schema change.
+    sql: `
+CREATE TABLE bot_settings (
+  bot_id       TEXT PRIMARY KEY CHECK (length(bot_id) BETWEEN 1 AND 40),
+  params_json  TEXT NOT NULL CHECK (json_valid(params_json) AND length(params_json) <= 65536),
+  updated_at   TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE transcripts (
+  video_id      TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  model         TEXT NOT NULL CHECK (model IN ('tiny','base','small','medium')),
+  language      TEXT NOT NULL CHECK (length(language) BETWEEN 1 AND 16),
+  text          TEXT NOT NULL,
+  segments_json TEXT NOT NULL CHECK (json_valid(segments_json)),
+  created_at    TEXT NOT NULL
+) STRICT;
+
+ALTER TABLE videos ADD COLUMN audio_path TEXT;
+ALTER TABLE videos ADD COLUMN batch_tag TEXT CHECK (batch_tag IS NULL OR length(batch_tag) <= 60);
+`,
+  },
 ];
 
 function assertOrdered(migrations: readonly Migration[]): void {

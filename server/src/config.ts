@@ -15,8 +15,8 @@ export interface AppConfig {
   readonly port: number;
   /** Folder for the SQLite database and media. Git-ignored. */
   readonly dataDir: string;
-  /** Built web UI (Vite output). May not exist in development. */
-  readonly webDistDir: string;
+  /** Built client UI (Vite output). May not exist in development. */
+  readonly clientDistDir: string;
 }
 
 /** Repo root, whether running from server/src (tsx) or server/dist (node). */
@@ -36,6 +36,6 @@ export function loadConfig(env: NodeJS.ProcessEnv, repoRoot: string): AppConfig 
     host: LOOPBACK_HOST,
     port: POWSY_PORT,
     dataDir: path.resolve(POWSY_DATA_DIR ?? path.join(repoRoot, "data")),
-    webDistDir: path.join(repoRoot, "web", "dist"),
+    clientDistDir: path.join(repoRoot, "client", "dist"),
   };
 }

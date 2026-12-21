@@ -1,26 +1,13 @@
+import { BotIdSchema, EngineReportSchema, LogLevelSchema, LogSourceSchema, type EngineReport } from "@powsy/shared";
 import { z } from "zod";
 
-const CheckSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  status: z.enum(["ok", "warn", "fail"]),
-  detail: z.string(),
-  fix: z.string().nullable(),
-});
-export type Check = z.infer<typeof CheckSchema>;
-
-const StatusSchema = z.object({
-  checkedAt: z.string(),
-  ready: z.boolean(),
-  checks: z.array(CheckSchema),
-});
-export type StatusReport = z.infer<typeof StatusSchema>;
+export type { EngineCheck, EngineReport } from "@powsy/shared";
 
 const LogEntrySchema = z.object({
   id: z.number(),
   at: z.string(),
-  bot: z.string(),
-  level: z.enum(["info", "warn", "error"]),
+  bot: LogSourceSchema,
+  level: LogLevelSchema,
   message: z.string(),
   videoId: z.string().nullable(),
 });
@@ -48,8 +35,28 @@ async function getJson<T>(url: string, schema: z.ZodType<T>, signal?: AbortSigna
   return parsed.data;
 }
 
-export function fetchStatus(refresh: boolean, signal?: AbortSignal): Promise<StatusReport> {
-  return getJson(`/api/status${refresh ? "?refresh=1" : ""}`, StatusSchema, signal);
+/** cached: last result. refresh: run the checks again. deep: also send Antigravity one test prompt. */
+export type EngineCheckMode = "cached" | "refresh" | "deep";
+
+const ENGINE_QUERY: Record<EngineCheckMode, string> = { cached: "", refresh: "?refresh=1", deep: "?deep=1" };
+
+export function fetchEngines(mode: EngineCheckMode, signal?: AbortSignal): Promise<EngineReport> {
+  return getJson(`/api/engines${ENGINE_QUERY[mode]}`, EngineReportSchema, signal);
+}
+
+const BotSummarySchema = z.object({
+  id: BotIdSchema,
+  name: z.string(),
+  summary: z.string(),
+  usesEngine: z.boolean(),
+  source: z.enum(["saved", "default"]),
+  savedWasInvalid: z.boolean(),
+});
+export type BotSummary = z.infer<typeof BotSummarySchema>;
+const BotsSchema = z.object({ bots: z.array(BotSummarySchema) });
+
+export async function fetchBots(signal?: AbortSignal): Promise<BotSummary[]> {
+  return (await getJson("/api/bots", BotsSchema, signal)).bots;
 }
 
 export async function fetchLog(limit: number, signal?: AbortSignal): Promise<LogEntry[]> {

@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
 import { access, constants } from "node:fs/promises";
 import path from "node:path";
+import { BLOCKED_API_KEY_VARS } from "@powsy/shared";
 
-/** Environment variables that must never reach a child process. */
-const BLOCKED_ENV_KEYS = new Set(["ANTHROPIC_API_KEY"]);
+/** Environment variables that must never reach a child process: API keys that would bypass the subscriptions. */
+const BLOCKED_ENV_KEYS: ReadonlySet<string> = new Set(BLOCKED_API_KEY_VARS);
 
 /**
  * Copy of `base` without blocked keys. Windows treats env names case-insensitively,

@@ -1,10 +1,11 @@
+import { access, constants } from "node:fs/promises";
 import path from "node:path";
-import { logStatusReport } from "./checks/logReport.js";
-import { createCheckRunner } from "./checks/startup.js";
 import { defaultRepoRoot, loadConfig } from "./config.js";
 import { appendLog } from "./db/botLog.js";
 import { openDatabase } from "./db/database.js";
 import { runMigrations } from "./db/migrations.js";
+import { createEngineMonitor } from "./engines/detect.js";
+import { logEngineReport } from "./engines/logReport.js";
 import { findExecutable, runProcess } from "./proc/run.js";
 import { newSessionToken } from "./security/localGuard.js";
 import { APP_NAME, buildServer } from "./server.js";
@@ -27,23 +28,36 @@ async function main(): Promise<void> {
       appendLog(db, { bot: "system", level: "info", message: `Database updated (migrations ${applied.join(", ")}).` });
     }
 
-    const checks = createCheckRunner({
-      env: process.env,
-      platform: process.platform,
-      findExecutable: (name) => findExecutable(name, { env: process.env, platform: process.platform }),
-      run: runProcess,
-    }, (r) => {
-      logStatusReport(db, r);
-    });
+    const engines = createEngineMonitor(
+      {
+        env: process.env,
+        platform: process.platform,
+        dataDir: config.dataDir,
+        findExecutable: (name) => findExecutable(name, { env: process.env, platform: process.platform }),
+        run: runProcess,
+        fileExists: async (file) => {
+          try {
+            await access(file, constants.F_OK);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      },
+      (r) => {
+        logEngineReport(db, r);
+      },
+    );
 
-    const report = await checks.run();
+    // Quick check at startup: no test prompts, so no quota is spent.
+    const report = await engines.run({ deep: false });
 
     const app = await buildServer({
       port: config.port,
       db,
       token: newSessionToken(),
-      checks,
-      webDistDir: config.webDistDir,
+      engines,
+      clientDistDir: config.clientDistDir,
     });
 
     const shutdown = (signal: string): void => {
@@ -69,7 +83,7 @@ async function main(): Promise<void> {
 
     await app.listen({ host: config.host, port: config.port });
     console.log(`${APP_NAME} is running at http://${config.host}:${config.port}`);
-    if (!report.ready) console.warn("Some startup checks failed. Open the page above to see how to fix them.");
+    if (!report.ready) console.warn("Some engine checks failed. Open the page above to see how to fix them.");
   } catch (err) {
     closeDb();
     throw err;

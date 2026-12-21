@@ -10,7 +10,7 @@ describe("loadConfig", () => {
     expect(c.host).toBe("127.0.0.1");
     expect(c.port).toBe(4317);
     expect(c.dataDir).toBe(path.join(root, "data"));
-    expect(c.webDistDir).toBe(path.join(root, "web", "dist"));
+    expect(c.clientDistDir).toBe(path.join(root, "client", "dist"));
   });
 
   it("accepts a custom port and data folder", () => {

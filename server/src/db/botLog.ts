@@ -1,16 +1,11 @@
+import { LogLevelSchema, LogSourceSchema, type LogLevel, type LogSource } from "@powsy/shared";
 import { z } from "zod";
 import type { Db } from "./database.js";
-
-export const BotIdSchema = z.enum(["loader", "frames", "editor", "rvs", "seo", "scheduler", "manager", "posting", "system"]);
-export type BotId = z.infer<typeof BotIdSchema>;
-
-export const LogLevelSchema = z.enum(["info", "warn", "error"]);
-export type LogLevel = z.infer<typeof LogLevelSchema>;
 
 export interface LogEntry {
   readonly id: number;
   readonly at: string;
-  readonly bot: BotId;
+  readonly bot: LogSource;
   readonly level: LogLevel;
   readonly message: string;
   readonly videoId: string | null;
@@ -19,7 +14,7 @@ export interface LogEntry {
 const RowSchema = z.object({
   id: z.number().int(),
   at: z.string(),
-  bot: BotIdSchema,
+  bot: LogSourceSchema,
   level: LogLevelSchema,
   message: z.string(),
   video_id: z.string().nullable(),
@@ -29,7 +24,7 @@ const MAX_MESSAGE = 2000;
 
 export function appendLog(
   db: Db,
-  entry: { bot: BotId; level: LogLevel; message: string; videoId?: string | null },
+  entry: { bot: LogSource; level: LogLevel; message: string; videoId?: string | null },
   now: Date = new Date(),
 ): void {
   const message = entry.message.trim().slice(0, MAX_MESSAGE);

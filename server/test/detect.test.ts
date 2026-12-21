@@ -1,0 +1,221 @@
+import { describe, expect, it } from "vitest";
+import { createEngineMonitor, detectEngines, whisperPython, type DetectDeps } from "../src/engines/detect.js";
+import type { RunOptions, RunResult } from "../src/proc/run.js";
+
+function result(partial: Partial<RunResult>): RunResult {
+  return { exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false, aborted: false, truncated: false, ...partial };
+}
+
+const DATA = "/data";
+const PY = whisperPython(DATA, "darwin");
+
+interface Fake {
+  env?: NodeJS.ProcessEnv;
+  found?: Record<string, string | null>;
+  auth?: RunResult | Error;
+  agy?: RunResult;
+  agyLogin?: RunResult;
+  whisperInstalled?: boolean;
+  whisper?: RunResult;
+  calls?: string[];
+}
+
+function deps(f: Fake = {}): DetectDeps {
+  const found = f.found ?? { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: null };
+  return {
+    env: f.env ?? {},
+    platform: "darwin",
+    dataDir: DATA,
+    now: () => new Date("2026-12-21T00:00:00Z"),
+    findExecutable: (name) => Promise.resolve(found[name] ?? null),
+    fileExists: (file) => Promise.resolve(file === PY && (f.whisperInstalled ?? true)),
+    run: (command: string, options: RunOptions) => {
+      f.calls?.push(`${command} ${options.args.join(" ")}`);
+      if (command === "/bin/claude") {
+        const auth = f.auth ?? result({ stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "private@example.com" }) });
+        return auth instanceof Error ? Promise.reject(auth) : Promise.resolve(auth);
+      }
+      if (command === "/bin/agy" && options.args[0] === "login") return Promise.resolve(f.agyLogin ?? result({ exitCode: 0 }));
+      if (command === "/bin/agy") {
+        return Promise.resolve(f.agy ?? result({ stdout: JSON.stringify({ status: "success", response: "OK", error: null }) }));
+      }
+      if (command === PY) return Promise.resolve(f.whisper ?? result({ stdout: "1.2.1\n" }));
+      return Promise.resolve(result({ stdout: `${command.split("/").pop() ?? ""} version 7.0\nmore` }));
+    },
+  };
+}
+
+const byId = (r: Awaited<ReturnType<typeof detectEngines>>, id: string) => r.checks.find((c) => c.id === id);
+const quick = { deep: false } as const;
+const deep = { deep: true } as const;
+
+describe("detectEngines", () => {
+  it("is ready with Claude, FFmpeg and Whisper, and Gemini off when agy is missing", async () => {
+    const r = await detectEngines(deps(), quick);
+    expect(r.ready).toBe(true);
+    expect(r.engines).toEqual({ "claude-cli": true, "antigravity-cli": false });
+    expect(r.transcription).toBe(true);
+    expect(byId(r, "antigravity")?.status).toBe("warn");
+    expect(byId(r, "antigravity")?.required).toBe(false);
+    expect(byId(r, "ffmpeg")?.detail).toBe("ffmpeg version 7.0");
+    expect(byId(r, "whisper")?.detail).toContain("1.2.1");
+  });
+
+  it("never echoes account details from claude auth status", async () => {
+    const r = await detectEngines(deps(), quick);
+    expect(JSON.stringify(r)).not.toContain("private@example.com");
+  });
+
+  it.each(["anthropic_api_key", "GEMINI_API_KEY", "Google_Api_Key"])("fails when %s is set, without echoing it", async (name) => {
+    const r = await detectEngines(deps({ env: { [name]: "secret-value" } }), quick);
+    expect(byId(r, "api-keys-env")?.status).toBe("fail");
+    expect(r.ready).toBe(false);
+    expect(r.engines["claude-cli"]).toBe(false);
+    expect(JSON.stringify(r)).not.toContain("secret-value");
+  });
+
+  it("ignores empty key variables", async () => {
+    const r = await detectEngines(deps({ env: { ANTHROPIC_API_KEY: "  ", GEMINI_API_KEY: "" } }), quick);
+    expect(byId(r, "api-keys-env")?.status).toBe("ok");
+  });
+
+  it("fails when Claude Code is signed in with an API key", async () => {
+    const r = await detectEngines(deps({ auth: result({ stdout: JSON.stringify({ authMethod: "api_key" }) }) }), quick);
+    expect(byId(r, "claude-login")?.status).toBe("fail");
+    expect(byId(r, "claude-login")?.detail).toContain("api_key");
+    expect(r.engines["claude-cli"]).toBe(false);
+  });
+
+  it("fails when not signed in (exit code 1, no JSON)", async () => {
+    const r = await detectEngines(deps({ auth: result({ exitCode: 1, stdout: "Not logged in" }) }), quick);
+    expect(byId(r, "claude-login")?.status).toBe("fail");
+  });
+
+  it("warns when the login status cannot be read", async () => {
+    const r = await detectEngines(deps({ auth: result({ exitCode: 0, stdout: "garbage" }) }), quick);
+    expect(byId(r, "claude-login")?.status).toBe("warn");
+    expect(r.ready).toBe(true);
+  });
+
+  it("fails both Claude checks when claude is missing", async () => {
+    const r = await detectEngines(deps({ found: { claude: null, ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe" } }), quick);
+    expect(byId(r, "claude-installed")?.status).toBe("fail");
+    expect(byId(r, "claude-login")?.status).toBe("fail");
+    expect(r.ready).toBe(false);
+  });
+
+  it("fails when ffmpeg is missing", async () => {
+    const r = await detectEngines(deps({ found: { claude: "/bin/claude", ffmpeg: null, ffprobe: "/bin/ffprobe" } }), quick);
+    expect(byId(r, "ffmpeg")?.status).toBe("fail");
+    expect(byId(r, "ffmpeg")?.fix).toContain("brew install ffmpeg");
+  });
+
+  describe("Whisper", () => {
+    it("warns, but stays ready, when the environment is missing", async () => {
+      const r = await detectEngines(deps({ whisperInstalled: false }), quick);
+      expect(byId(r, "whisper")?.status).toBe("warn");
+      expect(byId(r, "whisper")?.fix).toContain("uv venv --python 3.12");
+      expect(r.transcription).toBe(false);
+      expect(r.ready).toBe(true);
+    });
+
+    it("warns when faster-whisper is not importable", async () => {
+      const r = await detectEngines(deps({ whisper: result({ exitCode: 1, stderr: "ModuleNotFoundError" }) }), quick);
+      expect(byId(r, "whisper")?.status).toBe("warn");
+      expect(r.transcription).toBe(false);
+    });
+
+    it("uses Scripts\\python.exe on Windows", () => {
+      expect(whisperPython("C:\\app\\data", "win32")).toBe("C:\\app\\data\\whisper-env\\Scripts\\python.exe");
+    });
+  });
+
+  describe("Antigravity", () => {
+    const withAgy = (agy?: RunResult, calls?: string[]) =>
+      deps({
+        found: { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: "/bin/agy" },
+        ...(agy ? { agy } : {}),
+        ...(calls ? { calls } : {}),
+      });
+
+    it("only checks the login on a quick check, never sends a prompt", async () => {
+      const calls: string[] = [];
+      const r = await detectEngines(withAgy(undefined, calls), quick);
+      expect(calls.filter((c) => c.startsWith("/bin/agy"))).toEqual(["/bin/agy login --status"]);
+      expect(byId(r, "antigravity")?.detail).toBe("Signed in. Not tested yet.");
+      expect(r.engines["antigravity-cli"]).toBe(false);
+    });
+
+    it("says when agy is installed but signed out", async () => {
+      const d = deps({
+        found: { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: "/bin/agy" },
+        agyLogin: result({ exitCode: 1 }),
+      });
+      const r = await detectEngines(d, quick);
+      expect(byId(r, "antigravity")?.fix).toContain("agy login");
+    });
+
+    it("turns Gemini on when a deep check's test prompt works", async () => {
+      const calls: string[] = [];
+      const r = await detectEngines(withAgy(undefined, calls), deep);
+      expect(calls).toContain("/bin/agy -p Reply with only the word OK. --output-format json --no-server");
+      expect(byId(r, "antigravity")?.status).toBe("ok");
+      expect(r.engines["antigravity-cli"]).toBe(true);
+    });
+
+    it("explains the empty-output bug", async () => {
+      const r = await detectEngines(withAgy(result({ stdout: "" })), deep);
+      expect(byId(r, "antigravity")?.status).toBe("warn");
+      expect(byId(r, "antigravity")?.detail).toContain("issues/76");
+    });
+
+    it("warns on an error result or a timeout", async () => {
+      const err = await detectEngines(withAgy(result({ exitCode: 1, stdout: JSON.stringify({ status: "error", error: "auth" }) })), deep);
+      expect(byId(err, "antigravity")?.status).toBe("warn");
+      const slow = await detectEngines(withAgy(result({ timedOut: true, exitCode: null })), deep);
+      expect(byId(slow, "antigravity")?.detail).toContain("timed out");
+    });
+  });
+});
+
+describe("createEngineMonitor", () => {
+  it("shares one in-flight run between concurrent quick callers", async () => {
+    const calls: string[] = [];
+    const monitor = createEngineMonitor(deps({ calls }));
+    const [a, b] = await Promise.all([monitor.run(quick), monitor.run(quick)]);
+    expect(a).toBe(b);
+    expect(calls.filter((c) => c.startsWith("/bin/claude")).length).toBe(1);
+    expect(monitor.latest()).toBe(a);
+  });
+
+  it("queues a deep run behind a quick one instead of overlapping", async () => {
+    const calls: string[] = [];
+    const d = deps({ calls, found: { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: "/bin/agy" } });
+    const monitor = createEngineMonitor(d);
+    const [a, b] = await Promise.all([monitor.run(quick), monitor.run(deep)]);
+    expect(a).not.toBe(b);
+    expect(a.checks.find((c) => c.id === "antigravity")?.status).toBe("warn");
+    expect(b.checks.find((c) => c.id === "antigravity")?.status).toBe("ok");
+    expect(monitor.latest()).toBe(b);
+  });
+
+  it("remembers the last test prompt result on quick runs", async () => {
+    const calls: string[] = [];
+    const d = deps({ calls, found: { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: "/bin/agy" } });
+    const monitor = createEngineMonitor(d);
+    await monitor.run(deep);
+    const later = await monitor.run(quick);
+    expect(later.engines["antigravity-cli"]).toBe(true);
+    expect(calls.filter((c) => c.startsWith("/bin/agy -p")).length).toBe(1);
+  });
+
+  it("reports every run to the callback", async () => {
+    const seen: boolean[] = [];
+    const monitor = createEngineMonitor(deps(), (r) => {
+      seen.push(r.ready);
+    });
+    await monitor.run(quick);
+    await monitor.run(quick);
+    expect(seen).toEqual([true, true]);
+  });
+});
