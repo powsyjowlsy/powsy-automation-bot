@@ -16,7 +16,7 @@ describe("runMigrations", () => {
   it("applies every migration once and is idempotent", () => {
     expect(runMigrations(db)).toEqual(MIGRATIONS.map((m) => m.id));
     expect(runMigrations(db)).toEqual([]);
-    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((t) => t.name);
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((t) => String(t["name"]));
     for (const t of ["videos", "video_facts", "edit_briefs", "edits", "seo_rules", "captions", "schedule_rules", "posts", "jobs", "bot_log"]) {
       expect(tables).toContain(t);
     }

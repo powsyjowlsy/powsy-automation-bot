@@ -14,7 +14,7 @@ It runs on your own computer (Windows or macOS) and uses only:
 
 | Tool | Notes |
 | --- | --- |
-| Node.js 22.12 or newer (LTS) | https://nodejs.org |
+| Node.js 22.13 or newer (LTS). No C++ build tools needed | https://nodejs.org |
 | FFmpeg and ffprobe on your PATH | macOS: `brew install ffmpeg`. Windows: an FFmpeg build from https://ffmpeg.org/download.html, with its `bin` folder added to PATH |
 | Claude Code, signed in with your Pro account | Use the native installer: https://code.claude.com/docs/en/setup. On Windows the app needs `claude.exe`; the npm `.cmd` shim is not supported |
 | Claude in Chrome extension | Needed from phase 5 (posting) |

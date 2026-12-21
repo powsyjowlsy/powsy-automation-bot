@@ -13,8 +13,11 @@ async function main(): Promise<void> {
   const db = openDatabase(path.join(config.dataDir, "powsy.sqlite"));
 
   let closing = false;
+  let dbClosed = false;
   const closeDb = (): void => {
-    if (db.open) db.close();
+    if (dbClosed) return;
+    dbClosed = true;
+    db.close();
   };
 
   try {

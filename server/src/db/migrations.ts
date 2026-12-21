@@ -1,4 +1,5 @@
-import type { Db } from "./database.js";
+import { z } from "zod";
+import { inTransaction, type Db } from "./database.js";
 
 export interface Migration {
   readonly id: number;
@@ -146,7 +147,7 @@ export function runMigrations(db: Db, migrations: readonly Migration[] = MIGRATI
     applied_at TEXT NOT NULL
   ) STRICT`);
 
-  const appliedRows = db.prepare("SELECT id FROM schema_migrations").all() as { id: number }[];
+  const appliedRows = z.array(z.object({ id: z.number().int() })).parse(db.prepare("SELECT id FROM schema_migrations").all());
   const applied = new Set(appliedRows.map((r) => r.id));
   const latestKnown = migrations.length;
   const newest = Math.max(0, ...applied);
@@ -158,11 +159,10 @@ export function runMigrations(db: Db, migrations: readonly Migration[] = MIGRATI
   const done: number[] = [];
   for (const m of migrations) {
     if (applied.has(m.id)) continue;
-    const apply = db.transaction(() => {
+    inTransaction(db, () => {
       db.exec(m.sql);
       insert.run(m.id, m.name, new Date().toISOString());
     });
-    apply();
     done.push(m.id);
   }
   return done;
