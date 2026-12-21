@@ -1,0 +1,328 @@
+.batch-card {
+  container: batch / inline-size;
+}
+
+.section-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 700;
+}
+
+.subsection-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+/* The header has Run everything on wide screens; the panel shows it only where the header hides it. */
+.batch-run-everything {
+  display: none;
+}
+
+/* ---------- Batch facts ---------- */
+
+.batch-meta {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.batch-meta div {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.batch-meta dt {
+  font-size: var(--text-small);
+  color: var(--text-muted);
+}
+
+.batch-meta dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-state-running {
+  color: var(--accent);
+}
+
+.batch-state-waiting {
+  color: var(--warn);
+}
+
+.batch-state-done {
+  color: var(--ok);
+}
+
+.batch-state-failed {
+  color: var(--fail);
+}
+
+.progress-high .progress-fill {
+  background: var(--warn);
+}
+
+/* ---------- Stage track ---------- */
+
+.stage-track {
+  --mark: 2rem;
+  --track-gap: var(--space-2);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--track-gap);
+}
+
+.stage {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  text-align: center;
+  min-width: 0;
+}
+
+/* One line joins each stage to the next, from mark centre to mark centre. It fills once the stage is done. */
+.stage:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: calc(var(--mark) / 2 - 1px);
+  left: 50%;
+  width: calc(100% + var(--track-gap));
+  height: 2px;
+  background: var(--border-strong);
+}
+
+.stage-done:not(:last-child)::after {
+  background: var(--ok);
+}
+
+.stage-mark {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: var(--mark);
+  height: var(--mark);
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+}
+
+.stage-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.stage-done .stage-mark {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.stage-current .stage-mark {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.stage-waiting .stage-mark {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.stage-failed .stage-mark {
+  border-color: var(--fail);
+  color: var(--fail);
+  background: var(--fail-bg);
+}
+
+.stage-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stage-label {
+  font-size: var(--text-small);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.stage-status {
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+@container batch (max-width: 34rem) {
+  .batch-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stage-track {
+    --track-gap: var(--space-3);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stage {
+    grid-template-columns: var(--mark) minmax(0, 1fr);
+    justify-items: start;
+    align-items: center;
+    gap: var(--space-3);
+    text-align: left;
+  }
+
+  .stage:not(:last-child)::after {
+    top: calc(var(--mark) / 2);
+    left: calc(var(--mark) / 2 - 1px);
+    width: 2px;
+    height: calc(100% + var(--track-gap));
+  }
+}
+
+/* ---------- Audit ---------- */
+
+.finding-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.finding {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.finding:last-child {
+  border-bottom: none;
+}
+
+.finding .icon {
+  flex: none;
+  margin-top: 3px;
+}
+
+.finding-blocking .icon {
+  color: var(--fail);
+}
+
+.finding-warning .icon {
+  color: var(--warn);
+}
+
+.finding-info .icon {
+  color: var(--text-muted);
+}
+
+.finding-body {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.finding-body p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.finding-severity {
+  font-weight: 700;
+}
+
+.finding-meta {
+  font-size: var(--text-small);
+  color: var(--text-muted);
+}
+
+/* ---------- Hand to Claude ---------- */
+
+.handoff-block {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.handoff-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  flex-wrap: wrap;
+}
+
+.handoff-prompt {
+  margin: 0;
+  max-height: 20rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--surface-sunken);
+  font-family: var(--mono);
+  font-size: var(--text-small);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.handoff-posts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.handoff-post {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.handoff-post:last-child {
+  border-bottom: none;
+}
+
+.handoff-post p {
+  margin: 0;
+}
+
+.handoff-post-title {
+  font-weight: 600;
+}
+
+.handoff-caption {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.handoff-file {
+  font-family: var(--mono);
+  font-size: var(--text-small);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.handoff-checklist {
+  margin: 0;
+  padding-left: var(--space-6);
+  display: grid;
+  gap: var(--space-1);
+}
+
+@media (max-width: 768px) {
+  .batch-run-everything {
+    display: inline-flex;
+  }
+}

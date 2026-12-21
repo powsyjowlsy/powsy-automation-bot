@@ -1,0 +1,152 @@
+.content {
+  width: 100%;
+  max-width: 90rem;
+  margin: 0 auto;
+  padding: var(--space-6);
+  display: grid;
+  gap: var(--space-6);
+}
+
+.work-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.card {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+  padding: var(--space-6);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-4);
+}
+
+.card-head h2 {
+  margin: 0;
+  font-size: var(--text-h2);
+}
+
+.stack {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.summary {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: 8px;
+  font-weight: 600;
+}
+
+.summary-ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.summary-fail {
+  background: var(--fail-bg);
+  color: var(--fail);
+}
+
+.check-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.check {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.check:last-child {
+  border-bottom: none;
+}
+
+.check .icon {
+  margin-top: 3px;
+}
+
+.check-body p {
+  margin: 0;
+}
+
+.check-label {
+  font-weight: 600;
+}
+
+.check-detail {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.check-fix {
+  margin-top: var(--space-1);
+}
+
+.engine-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.engine-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 600;
+}
+
+.engine-list .off {
+  color: var(--text-muted);
+}
+
+.empty {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-sunken);
+}
+
+.empty p {
+  margin: 0;
+}
+
+@media (max-width: 768px) {
+  .content {
+    padding: var(--space-4);
+    gap: var(--space-4);
+  }
+
+  .work-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+
+  .card {
+    padding: var(--space-4);
+  }
+}

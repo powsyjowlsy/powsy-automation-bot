@@ -1,0 +1,310 @@
+import type { AppSettings, Batch, BotId, EngineReport, PipelineEvent } from "@powsy/shared";
+import { useStore } from "zustand";
+import { createStore, type StoreApi } from "zustand/vanilla";
+import { ApiError, api as defaultApi, type Api, type BotSummary, type EngineCheckMode, type StoredVideo } from "../api";
+import { mergeEvents } from "../lib/logBuffer";
+import { checkExtension } from "../lib/uploadErrors";
+
+export type OpenModal =
+  | { readonly kind: "none" }
+  | { readonly kind: "engines" }
+  | { readonly kind: "bot"; readonly id: BotId }
+  | { readonly kind: "video"; readonly id: string };
+
+export type LogStatus = "connecting" | "live" | "reconnecting";
+
+export interface UploadRow {
+  readonly id: string;
+  readonly fileName: string;
+  /** 0 to 1. */
+  readonly progress: number;
+  readonly state: "waiting" | "uploading" | "done" | "failed";
+  readonly error: string | null;
+  /** The new video, or the existing one on a duplicate. */
+  readonly videoId: string | null;
+}
+
+export interface AppState {
+  readonly engines: EngineReport | null;
+  readonly enginesError: string | null;
+  /** Which engine check is running, if any. */
+  readonly enginesBusy: EngineCheckMode | null;
+  readonly appSettings: AppSettings | null;
+  readonly appSettingsError: string | null;
+  readonly appSettingsBusy: boolean;
+  /** 7 entries in BOT_IDS order once loaded. */
+  readonly bots: readonly BotSummary[];
+  readonly botsError: string | null;
+  /** The Loader's accepted formats, for the check before upload. Null until loaded. */
+  readonly acceptedFormats: readonly string[] | null;
+  readonly videos: readonly StoredVideo[];
+  readonly videosLoaded: boolean;
+  readonly videosError: string | null;
+  readonly selectedVideoIds: readonly string[];
+  /** The latest batch. */
+  readonly batch: Batch | null;
+  readonly batchLoaded: boolean;
+  /** Inline message for the batch panel: a refusal or a failed refresh. */
+  readonly batchError: string | null;
+  readonly batchBusy: boolean;
+  readonly log: readonly PipelineEvent[];
+  readonly logStatus: LogStatus;
+  readonly uploads: readonly UploadRow[];
+  readonly openModal: OpenModal;
+
+  readonly loadAll: () => Promise<void>;
+  readonly checkEngines: (mode: EngineCheckMode) => Promise<void>;
+  readonly setAffiliateMode: (on: boolean) => Promise<void>;
+  readonly refreshBots: () => Promise<void>;
+  readonly refreshLoaderFormats: () => Promise<void>;
+  readonly refreshVideos: () => Promise<void>;
+  readonly refreshBatch: () => Promise<void>;
+  /** Run everything (no ids) or Run selected. */
+  readonly runBatch: (videoIds?: readonly string[]) => Promise<void>;
+  readonly continueBatch: () => Promise<void>;
+  /** Puts a batch the panel already fetched (for example after Mark as handed) into the store. */
+  readonly setBatch: (batch: Batch) => void;
+  readonly addLogEvents: (events: readonly PipelineEvent[]) => void;
+  readonly setLogStatus: (status: LogStatus) => void;
+  readonly enqueueUploads: (files: readonly File[]) => void;
+  readonly clearFinishedUploads: () => void;
+  readonly toggleVideoSelected: (id: string) => void;
+  readonly clearSelection: () => void;
+  readonly setOpenModal: (modal: OpenModal) => void;
+}
+
+export function messageOf(err: unknown): string {
+  return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
+}
+
+export function createAppStore(api: Api): StoreApi<AppState> {
+  const files = new Map<string, File>();
+  let uploadSeq = 0;
+  let pumping = false;
+
+  return createStore<AppState>()((set, get) => {
+    function patchUpload(id: string, patch: Partial<UploadRow>): void {
+      set((s) => ({ uploads: s.uploads.map((u) => (u.id === id ? { ...u, ...patch } : u)) }));
+    }
+
+    async function pump(): Promise<void> {
+      if (pumping) return;
+      pumping = true;
+      try {
+        for (;;) {
+          const next = get().uploads.find((u) => u.state === "waiting");
+          if (next === undefined) break;
+          const file = files.get(next.id);
+          if (file === undefined) {
+            patchUpload(next.id, { state: "failed", error: "The file is no longer available. Drop it again." });
+            continue;
+          }
+          patchUpload(next.id, { state: "uploading", progress: 0 });
+          try {
+            const video = await api.uploadVideo(file, (p) => {
+              patchUpload(next.id, { progress: p });
+            });
+            patchUpload(next.id, { state: "done", progress: 1, videoId: video.id });
+            await get().refreshVideos();
+          } catch (err) {
+            patchUpload(next.id, {
+              state: "failed",
+              error: messageOf(err),
+              videoId: err instanceof ApiError ? (err.videoId ?? null) : null,
+            });
+          } finally {
+            files.delete(next.id);
+          }
+        }
+      } finally {
+        pumping = false;
+      }
+    }
+
+    return {
+      engines: null,
+      enginesError: null,
+      enginesBusy: null,
+      appSettings: null,
+      appSettingsError: null,
+      appSettingsBusy: false,
+      bots: [],
+      botsError: null,
+      acceptedFormats: null,
+      videos: [],
+      videosLoaded: false,
+      videosError: null,
+      selectedVideoIds: [],
+      batch: null,
+      batchLoaded: false,
+      batchError: null,
+      batchBusy: false,
+      log: [],
+      logStatus: "connecting",
+      uploads: [],
+      openModal: { kind: "none" },
+
+      loadAll: async () => {
+        const s = get();
+        await Promise.all([
+          s.checkEngines("cached"),
+          s.refreshBots(),
+          s.refreshLoaderFormats(),
+          s.refreshVideos(),
+          s.refreshBatch(),
+          api.fetchAppSettings().then(
+            (appSettings) => {
+              set({ appSettings, appSettingsError: null });
+            },
+            (err: unknown) => {
+              set({ appSettingsError: messageOf(err) });
+            },
+          ),
+        ]);
+      },
+
+      checkEngines: async (mode) => {
+        set({ enginesBusy: mode, enginesError: null });
+        try {
+          set({ engines: await api.fetchEngines(mode) });
+        } catch (err) {
+          set({ enginesError: messageOf(err) });
+        } finally {
+          set({ enginesBusy: null });
+        }
+      },
+
+      setAffiliateMode: async (on) => {
+        set({ appSettingsBusy: true, appSettingsError: null });
+        try {
+          // Show what the server saved, not what was asked for.
+          set({ appSettings: await api.saveAppSettings({ affiliateMode: on }) });
+        } catch (err) {
+          set({ appSettingsError: messageOf(err) });
+        } finally {
+          set({ appSettingsBusy: false });
+        }
+      },
+
+      refreshBots: async () => {
+        try {
+          set({ bots: await api.fetchBots(), botsError: null });
+        } catch (err) {
+          set({ botsError: messageOf(err) });
+        }
+      },
+
+      refreshLoaderFormats: async () => {
+        try {
+          set({ acceptedFormats: (await api.fetchBotSettings("loader")).params.acceptedFormats });
+        } catch {
+          // Leave the check to the server, which refuses wrong formats with the same words.
+          set({ acceptedFormats: null });
+        }
+      },
+
+      refreshVideos: async () => {
+        try {
+          const videos = await api.fetchVideos();
+          const ids = new Set(videos.map((v) => v.id));
+          set((s) => ({ videos, videosLoaded: true, videosError: null, selectedVideoIds: s.selectedVideoIds.filter((id) => ids.has(id)) }));
+        } catch (err) {
+          set({ videosError: messageOf(err), videosLoaded: true });
+        }
+      },
+
+      refreshBatch: async () => {
+        try {
+          const [latest] = await api.fetchBatches();
+          set({ batch: latest ?? null, batchLoaded: true });
+        } catch (err) {
+          set({ batchError: messageOf(err), batchLoaded: true });
+        }
+      },
+
+      runBatch: async (videoIds) => {
+        set({ batchBusy: true, batchError: null });
+        try {
+          const batch = await api.startBatch(videoIds);
+          set({ batch, selectedVideoIds: [] });
+          await get().refreshVideos();
+        } catch (err) {
+          set({ batchError: messageOf(err) });
+        } finally {
+          set({ batchBusy: false });
+        }
+      },
+
+      continueBatch: async () => {
+        const current = get().batch;
+        if (current === null) return;
+        set({ batchBusy: true, batchError: null });
+        try {
+          set({ batch: await api.continueBatch(current.id) });
+        } catch (err) {
+          set({ batchError: messageOf(err) });
+        } finally {
+          set({ batchBusy: false });
+        }
+      },
+
+      setBatch: (batch) => {
+        set({ batch });
+      },
+
+      addLogEvents: (events) => {
+        const merged = mergeEvents(get().log, events);
+        if (merged !== get().log) set({ log: merged });
+      },
+
+      setLogStatus: (logStatus) => {
+        if (get().logStatus !== logStatus) set({ logStatus });
+      },
+
+      enqueueUploads: (picked) => {
+        const formats = get().acceptedFormats;
+        const rows: UploadRow[] = [];
+        for (const file of picked) {
+          uploadSeq += 1;
+          const id = `u${String(uploadSeq)}`;
+          const refused = formats === null ? null : checkExtension(file.name, formats);
+          if (refused === null) files.set(id, file);
+          rows.push({
+            id,
+            fileName: file.name,
+            progress: 0,
+            state: refused === null ? "waiting" : "failed",
+            error: refused,
+            videoId: null,
+          });
+        }
+        set((s) => ({ uploads: [...s.uploads, ...rows] }));
+        void pump();
+      },
+
+      clearFinishedUploads: () => {
+        set((s) => ({ uploads: s.uploads.filter((u) => u.state === "waiting" || u.state === "uploading") }));
+      },
+
+      toggleVideoSelected: (id) => {
+        set((s) => ({
+          selectedVideoIds: s.selectedVideoIds.includes(id) ? s.selectedVideoIds.filter((x) => x !== id) : [...s.selectedVideoIds, id],
+        }));
+      },
+
+      clearSelection: () => {
+        set({ selectedVideoIds: [] });
+      },
+
+      setOpenModal: (openModal) => {
+        set({ openModal });
+      },
+    };
+  });
+}
+
+export const appStore = createAppStore(defaultApi);
+
+export function useAppStore<T>(selector: (state: AppState) => T): T {
+  return useStore(appStore, selector);
+}
