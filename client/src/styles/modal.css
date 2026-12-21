@@ -122,3 +122,16 @@
     padding: var(--space-4);
   }
 }
+
+.modal-wide {
+  width: min(56rem, calc(100% - 2rem));
+}
+
+.inline-error ul {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-5);
+}
+
+.inline-error p {
+  margin: 0;
+}

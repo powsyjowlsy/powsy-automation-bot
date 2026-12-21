@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactElement } from "react";
 import { BotLog } from "./components/BotLog";
 import { EnginesModal } from "./components/EnginesModal";
 import { TopBar } from "./components/TopBar";
+import { BotSettingsModal } from "./panels/BotSettingsModal";
 import { browserEventSource, connectLogStream } from "./store/logStream";
 import { appStore, useAppStore } from "./store/useAppStore";
 import { applyTheme, saveTheme, type Theme } from "./theme";
@@ -14,6 +15,7 @@ function ModalHost(): ReactElement | null {
     setOpenModal({ kind: "none" });
   }, [setOpenModal]);
   if (open.kind === "engines") return <EnginesModal onClosed={closed} />;
+  if (open.kind === "bot") return <BotSettingsModal key={open.id} id={open.id} onClosed={closed} />;
   return null;
 }
 

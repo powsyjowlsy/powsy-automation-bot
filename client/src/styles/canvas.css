@@ -38,6 +38,8 @@
 }
 
 .bot-node {
+  /* React Flow turns pointer events off on nodes that can't be dragged or selected. */
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
