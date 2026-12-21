@@ -1,6 +1,6 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
-import { originRewriter } from "./devProxy";
+import { originRewriter } from "./devProxy.ts";
 
 const apiPort = Number(process.env["POWSY_PORT"] ?? "4317");
 const devPort = 5173;

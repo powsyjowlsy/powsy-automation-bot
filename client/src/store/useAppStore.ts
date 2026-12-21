@@ -52,25 +52,25 @@ export interface AppState {
   readonly uploads: readonly UploadRow[];
   readonly openModal: OpenModal;
 
-  loadAll(): Promise<void>;
-  checkEngines(mode: EngineCheckMode): Promise<void>;
-  setAffiliateMode(on: boolean): Promise<void>;
-  refreshBots(): Promise<void>;
-  refreshLoaderFormats(): Promise<void>;
-  refreshVideos(): Promise<void>;
-  refreshBatch(): Promise<void>;
+  readonly loadAll: () => Promise<void>;
+  readonly checkEngines: (mode: EngineCheckMode) => Promise<void>;
+  readonly setAffiliateMode: (on: boolean) => Promise<void>;
+  readonly refreshBots: () => Promise<void>;
+  readonly refreshLoaderFormats: () => Promise<void>;
+  readonly refreshVideos: () => Promise<void>;
+  readonly refreshBatch: () => Promise<void>;
   /** Run everything (no ids) or Run selected. */
-  runBatch(videoIds?: readonly string[]): Promise<void>;
-  continueBatch(): Promise<void>;
+  readonly runBatch: (videoIds?: readonly string[]) => Promise<void>;
+  readonly continueBatch: () => Promise<void>;
   /** Puts a batch the panel already fetched (for example after Mark as handed) into the store. */
-  setBatch(batch: Batch): void;
-  addLogEvents(events: readonly PipelineEvent[]): void;
-  setLogStatus(status: LogStatus): void;
-  enqueueUploads(files: readonly File[]): void;
-  clearFinishedUploads(): void;
-  toggleVideoSelected(id: string): void;
-  clearSelection(): void;
-  setOpenModal(modal: OpenModal): void;
+  readonly setBatch: (batch: Batch) => void;
+  readonly addLogEvents: (events: readonly PipelineEvent[]) => void;
+  readonly setLogStatus: (status: LogStatus) => void;
+  readonly enqueueUploads: (files: readonly File[]) => void;
+  readonly clearFinishedUploads: () => void;
+  readonly toggleVideoSelected: (id: string) => void;
+  readonly clearSelection: () => void;
+  readonly setOpenModal: (modal: OpenModal) => void;
 }
 
 export function messageOf(err: unknown): string {

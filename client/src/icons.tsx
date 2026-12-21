@@ -68,3 +68,123 @@ export function RefreshIcon({ className }: IconProps): ReactElement {
     </svg>
   );
 }
+
+export function MenuIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <path d="M4 7h16M4 12h16M4 17h16" />
+    </svg>
+  );
+}
+
+export function CloseIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
+  );
+}
+
+export function PlayIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <path d="M8 5.5v13l10.5-6.5L8 5.5z" />
+    </svg>
+  );
+}
+
+export function CopyIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V6a2 2 0 0 1 2-2h8" />
+    </svg>
+  );
+}
+
+export function UploadIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+}
+
+export function InfoIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5.5M12 7.5v.01" />
+    </svg>
+  );
+}
+
+export function BlockIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M5.6 5.6l12.8 12.8" />
+    </svg>
+  );
+}
+
+export function EngineIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <path d="M9.5 9.5h5v5h-5zM9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5" />
+    </svg>
+  );
+}
+
+export function IdleIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8.5 12h7" />
+    </svg>
+  );
+}
+
+export function WorkingIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <circle cx="12" cy="12" r="9" opacity="0.3" />
+      <path d="M12 3a9 9 0 0 1 9 9" />
+    </svg>
+  );
+}
+
+export function PlusIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+export function TrashIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5" />
+    </svg>
+  );
+}
+
+export function FilmIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <rect x="3.5" y="3.5" width="17" height="17" rx="2" />
+      <path d="M7.5 3.5v17M16.5 3.5v17M3.5 8h4M3.5 12h4M3.5 16h4M16.5 8h4M16.5 12h4M16.5 16h4" />
+    </svg>
+  );
+}
+
+export function HandIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <path d="M4 13.5l4.5 4.5c1 1 2.2 1.5 3.5 1.5h3.5a4 4 0 0 0 4-4V9.5a1.5 1.5 0 0 0-3 0V12" />
+      <path d="M16.5 12V6.5a1.5 1.5 0 0 0-3 0V11.5M13.5 11.5V5a1.5 1.5 0 0 0-3 0v6.5M10.5 11.5V7a1.5 1.5 0 0 0-3 0v7.5L6 13a1.5 1.5 0 0 0-2 .5" />
+    </svg>
+  );
+}
