@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactElement } from "react";
+import { BatchPanel } from "./batch/BatchPanel";
 import { BotLog } from "./components/BotLog";
 import { EnginesModal } from "./components/EnginesModal";
 import { TopBar } from "./components/TopBar";
@@ -43,6 +44,7 @@ export function App({ initialTheme }: { readonly initialTheme: Theme }): ReactEl
         <CanvasView />
         <div className="work-grid">
           <VideosCard />
+          <BatchPanel />
         </div>
         <BotLog />
       </main>
