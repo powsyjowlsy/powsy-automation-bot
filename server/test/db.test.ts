@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { logStatusReport } from "../src/checks/logReport.js";
 import { appendLog, recentLogs } from "../src/db/botLog.js";
 import { openDatabase, type Db } from "../src/db/database.js";
 import { MIGRATIONS, runMigrations } from "../src/db/migrations.js";
@@ -65,5 +66,22 @@ describe("bot log", () => {
     runMigrations(db);
     appendLog(db, { bot: "system", level: "info", message: "'); DROP TABLE bot_log; --" });
     expect(recentLogs(db, 5)[0]?.message).toBe("'); DROP TABLE bot_log; --");
+  });
+});
+
+describe("logStatusReport", () => {
+  it("logs problems and a summary for each check run", () => {
+    runMigrations(db);
+    logStatusReport(db, {
+      checkedAt: "x",
+      ready: false,
+      checks: [{ id: "ffmpeg", label: "FFmpeg is installed", status: "fail", detail: "missing", fix: null }],
+    });
+    logStatusReport(db, { checkedAt: "y", ready: true, checks: [] });
+    expect(recentLogs(db, 10).map((l) => l.message)).toEqual([
+      "System check passed. Claude jobs can run.",
+      "System check found problems. Claude jobs stay off until they are fixed.",
+      "FFmpeg is installed: missing",
+    ]);
   });
 });

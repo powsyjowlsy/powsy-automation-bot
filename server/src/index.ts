@@ -1,4 +1,5 @@
 import path from "node:path";
+import { logStatusReport } from "./checks/logReport.js";
 import { createCheckRunner } from "./checks/startup.js";
 import { defaultRepoRoot, loadConfig } from "./config.js";
 import { appendLog } from "./db/botLog.js";
@@ -31,17 +32,11 @@ async function main(): Promise<void> {
       platform: process.platform,
       findExecutable: (name) => findExecutable(name, { env: process.env, platform: process.platform }),
       run: runProcess,
+    }, (r) => {
+      logStatusReport(db, r);
     });
 
     const report = await checks.run();
-    for (const c of report.checks) {
-      if (c.status !== "ok") appendLog(db, { bot: "system", level: c.status === "fail" ? "error" : "warn", message: `${c.label}: ${c.detail}` });
-    }
-    appendLog(db, {
-      bot: "system",
-      level: report.ready ? "info" : "warn",
-      message: report.ready ? "Startup checks passed." : "Startup checks found problems. Claude jobs stay off until they are fixed.",
-    });
 
     const app = await buildServer({
       port: config.port,

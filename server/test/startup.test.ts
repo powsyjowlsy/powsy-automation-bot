@@ -100,4 +100,14 @@ describe("createCheckRunner", () => {
     expect(calls).toBe(1);
     expect(runner.latest()).toBe(a);
   });
+
+  it("reports every run to the callback, including re-checks", async () => {
+    const seen: boolean[] = [];
+    const runner = createCheckRunner(deps({}), (r) => {
+      seen.push(r.ready);
+    });
+    await runner.run();
+    await runner.run();
+    expect(seen).toEqual([true, true]);
+  });
 });

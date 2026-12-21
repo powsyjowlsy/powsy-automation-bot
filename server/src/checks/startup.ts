@@ -173,7 +173,10 @@ export async function runStartupChecks(deps: CheckDeps): Promise<StatusReport> {
 }
 
 /** Shares one in-flight run between callers, so repeated clicks never start parallel checks. */
-export function createCheckRunner(deps: CheckDeps): {
+export function createCheckRunner(
+  deps: CheckDeps,
+  onReport: (report: StatusReport) => void = () => undefined,
+): {
   latest: () => StatusReport | null;
   run: () => Promise<StatusReport>;
 } {
@@ -185,6 +188,7 @@ export function createCheckRunner(deps: CheckDeps): {
       inflight ??= runStartupChecks(deps)
         .then((report) => {
           last = report;
+          onReport(report);
           return report;
         })
         .finally(() => {
