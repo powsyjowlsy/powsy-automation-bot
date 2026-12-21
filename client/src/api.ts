@@ -8,6 +8,7 @@ import {
   LogLevelSchema,
   LogSourceSchema,
   PlatformSchema,
+  PostStatusSchema,
   TranscriptSchema,
   VideoAssetSchema,
   VisibilitySchema,
@@ -87,13 +88,13 @@ export const StoredCaptionSchema = z.object({
 });
 export type StoredCaption = z.infer<typeof StoredCaptionSchema>;
 
-/** The server's post row. Its status includes "ready", which shared PostStatusSchema lacks. */
+/** The server's post row, as `GET /api/videos/:id` sends it. */
 export const StoredPostSchema = z.object({
   id: z.string(),
   videoId: z.string(),
   platform: PlatformSchema,
   scheduledAtUtc: z.string().nullable(),
-  status: z.enum(["planned", "ready", "handed", "posted", "failed"]),
+  status: PostStatusSchema,
   timezone: z.string().nullable(),
   localLabel: z.string().nullable(),
   visibility: VisibilitySchema.nullable(),

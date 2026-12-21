@@ -60,7 +60,11 @@ export const VideoNoteSchema = z.strictObject({
 export const LogLevelSchema = z.enum(["info", "warn", "error"]);
 export type LogLevel = z.infer<typeof LogLevelSchema>;
 
-export const EventKindSchema = z.enum(["queued", "started", "progress", "done", "warning", "failed"]);
+/**
+ * "note" is a plain line, such as "settings saved", that changes no bot's state. It exists
+ * only in the stream: the database stores a note as a line with no kind.
+ */
+export const EventKindSchema = z.enum(["queued", "started", "progress", "done", "warning", "failed", "note"]);
 export type EventKind = z.infer<typeof EventKindSchema>;
 
 /** One line of the live Bot log, sent over SSE. */
