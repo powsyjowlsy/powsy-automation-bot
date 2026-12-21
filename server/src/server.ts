@@ -1,13 +1,22 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import fastifyStatic from "@fastify/static";
-import Fastify, { type FastifyInstance } from "fastify";
-import { BOT_IDS, BOT_REGISTRY, BotIdSchema } from "@powsy/shared";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+import { BOT_IDS, BOT_REGISTRY, BotIdSchema, RunBatchRequestSchema, VideoNoteSchema } from "@powsy/shared";
 import { z } from "zod";
 import { appendLog, recentLogs } from "./db/botLog.js";
 import type { Db } from "./db/database.js";
 import type { EngineMonitor } from "./engines/detect.js";
+import { streamLog, type StreamOptions } from "./events/sse.js";
+import { ingestUpload } from "./media/upload.js";
+import type { Runner } from "./media/probe.js";
+import { captionsFor, getTranscript, getVideo, listVideos, setVideoNote } from "./media/videos.js";
+import { listBatches } from "./pipeline/batches.js";
+import { PipelineRequestError, type Pipeline } from "./pipeline/orchestrator.js";
+import { postsForVideos } from "./pipeline/posts.js";
 import { registerLocalGuard } from "./security/localGuard.js";
+import { loadAppSettings, saveAppSettings } from "./settings/appSettings.js";
 import { loadBotSettings, saveBotSettings } from "./settings/botSettings.js";
 
 export const APP_NAME = "Powsy Automation Bot";
@@ -19,16 +28,45 @@ export interface ServerDeps {
   readonly engines: EngineMonitor;
   /** Built UI folder. Skipped when it doesn't exist (e.g. tests, `npm run dev`). */
   readonly clientDistDir: string | null;
+  readonly dataDir: string;
+  readonly maxUploadBytes: number;
+  readonly run: Runner;
+  readonly findExecutable: (name: string) => Promise<string | null>;
+  readonly now: () => Date;
+  readonly pipeline: Pipeline;
+  /** Tells the worker there is new work. */
+  readonly kickWorker: () => void;
+  readonly sse?: StreamOptions;
 }
 
 /** refresh=1 re-runs the checks; deep=1 also sends Antigravity one test prompt. */
 const EnginesQuerySchema = z.object({ refresh: z.enum(["0", "1"]).optional(), deep: z.enum(["0", "1"]).optional() });
 const BotParamsSchema = z.object({ id: BotIdSchema });
+const IdParamsSchema = z.object({ id: z.string().regex(/^[A-Za-z0-9-]{1,64}$/) });
 const LogQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) });
+const UploadQuerySchema = z.object({ name: z.string().min(1).max(1024) });
+
+function issuesOf(error: z.ZodError): { path: string; message: string }[] {
+  return error.issues.map((i) => ({ path: i.path.map(String).join("."), message: i.message }));
+}
 
 export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
-  const app = Fastify({ logger: { level: "warn" }, bodyLimit: 1024 * 1024 });
+  // forceCloseConnections: open Bot log streams must not keep the app from shutting down.
+  const app = Fastify({ logger: { level: "warn" }, bodyLimit: 1024 * 1024, forceCloseConnections: true });
   registerLocalGuard(app, { port: deps.port, token: deps.token });
+
+  // Video uploads stream straight to disk; Fastify must not buffer them.
+  app.addContentTypeParser("application/octet-stream", (_req, payload, done) => {
+    done(null, payload);
+  });
+
+  app.setErrorHandler((err, _req, reply: FastifyReply) => {
+    if (err instanceof PipelineRequestError) return reply.code(err.status).send({ error: err.message });
+    const status = typeof (err as { statusCode?: unknown }).statusCode === "number" ? (err as { statusCode: number }).statusCode : 500;
+    if (status < 500) return reply.code(status).send({ error: err instanceof Error ? err.message : "Bad request." });
+    app.log.error(err);
+    return reply.code(500).send({ error: "Something went wrong on the server. See the Bot log." });
+  });
 
   app.get("/api/session", (_req, reply) => reply.send({ app: APP_NAME, token: deps.token }));
 
@@ -39,6 +77,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const latest = deps.engines.latest();
     return query.data.refresh === "1" || deep || latest === null ? deps.engines.run({ deep }) : latest;
   });
+
+  /* ---------- Bots and app settings ---------- */
 
   app.get("/api/bots", () => ({
     bots: BOT_IDS.map((id) => {
@@ -71,10 +111,117 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return result.settings;
   });
 
+  app.get("/api/app-settings", () => loadAppSettings(deps.db));
+
+  app.put("/api/app-settings", async (req, reply) => {
+    const result = saveAppSettings(deps.db, req.body, deps.now());
+    if (!result.ok) return reply.code(400).send({ error: "Some settings are not valid.", issues: result.issues });
+    appendLog(deps.db, { bot: "system", level: "info", message: `Affiliate mode is ${result.settings.affiliateMode ? "on" : "off"}.` });
+    return result.settings;
+  });
+
+  /* ---------- Videos ---------- */
+
+  app.post("/api/videos", async (req, reply) => {
+    const query = UploadQuerySchema.safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: "Add the file name as ?name=." });
+    if (!(req.body instanceof Readable)) {
+      return reply.code(415).send({ error: "Send the video as the request body with Content-Type application/octet-stream." });
+    }
+    const result = await ingestUpload(
+      {
+        db: deps.db,
+        dataDir: deps.dataDir,
+        loader: loadBotSettings(deps.db, "loader").params,
+        run: deps.run,
+        findExecutable: deps.findExecutable,
+        now: deps.now,
+        maxBytes: deps.maxUploadBytes,
+      },
+      query.data.name,
+      req.body,
+    );
+    if (!result.ok) {
+      if (result.status !== 409) reply.header("Connection", "close");
+      return reply.code(result.status).send({ error: result.error, ...(result.videoId ? { videoId: result.videoId } : {}) });
+    }
+    appendLog(deps.db, { bot: "loader", level: "info", kind: "queued", message: `${result.video.originalName} loaded.`, videoId: result.video.id });
+    return reply.code(201).send(result.video);
+  });
+
+  app.get("/api/videos", () => ({ videos: listVideos(deps.db) }));
+
+  app.get("/api/videos/:id", async (req, reply) => {
+    const params = IdParamsSchema.safeParse(req.params);
+    const video = params.success ? getVideo(deps.db, params.data.id) : null;
+    if (video === null) return reply.code(404).send({ error: "No such video." });
+    return {
+      video,
+      transcript: getTranscript(deps.db, video.id),
+      captions: captionsFor(deps.db, video.id),
+      posts: postsForVideos(deps.db, [video.id]),
+    };
+  });
+
+  app.put("/api/videos/:id/note", async (req, reply) => {
+    const params = IdParamsSchema.safeParse(req.params);
+    if (!params.success) return reply.code(404).send({ error: "No such video." });
+    const body = VideoNoteSchema.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "The note is not valid.", issues: issuesOf(body.error) });
+    const note = body.data.note === null || body.data.note.length === 0 ? null : body.data.note;
+    if (!setVideoNote(deps.db, params.data.id, note, deps.now())) return reply.code(404).send({ error: "No such video." });
+    return { note };
+  });
+
+  /* ---------- Batches ---------- */
+
+  /** "Run everything". */
+  app.post("/api/batches", async (req, reply) => {
+    const body = RunBatchRequestSchema.safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: "The request is not valid.", issues: issuesOf(body.error) });
+    const batch = await deps.pipeline.startBatch(body.data.videoIds);
+    deps.kickWorker();
+    return reply.code(201).send(batch);
+  });
+
+  app.get("/api/batches", () => ({ batches: listBatches(deps.db) }));
+
+  app.get("/api/batches/:id", async (req, reply) => {
+    const params = IdParamsSchema.safeParse(req.params);
+    if (!params.success) return reply.code(404).send({ error: "No such batch." });
+    return deps.pipeline.mustGetBatch(params.data.id);
+  });
+
+  app.post("/api/batches/:id/continue", async (req, reply) => {
+    const params = IdParamsSchema.safeParse(req.params);
+    if (!params.success) return reply.code(404).send({ error: "No such batch." });
+    const batch = deps.pipeline.continueBatch(params.data.id);
+    deps.kickWorker();
+    return batch;
+  });
+
+  app.get("/api/batches/:id/handoff", async (req, reply) => {
+    const params = IdParamsSchema.safeParse(req.params);
+    if (!params.success) return reply.code(404).send({ error: "No such batch." });
+    return deps.pipeline.handoff(params.data.id);
+  });
+
+  app.post("/api/batches/:id/handed", async (req, reply) => {
+    const params = IdParamsSchema.safeParse(req.params);
+    if (!params.success) return reply.code(404).send({ error: "No such batch." });
+    return { handed: deps.pipeline.markHanded(params.data.id) };
+  });
+
+  /* ---------- Bot log ---------- */
+
   app.get("/api/log", async (req, reply) => {
     const query = LogQuerySchema.safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: "limit must be 1 to 500." });
     return { entries: recentLogs(deps.db, query.data.limit) };
+  });
+
+  app.get("/api/log/stream", (req, reply) => {
+    streamLog(deps.db, req, reply, deps.sse);
   });
 
   const clientDir = deps.clientDistDir;

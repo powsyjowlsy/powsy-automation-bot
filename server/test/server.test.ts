@@ -1,10 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_RVS, type EngineReport } from "@powsy/shared";
-import { openDatabase, type Db } from "../src/db/database.js";
-import { runMigrations } from "../src/db/migrations.js";
+import type { Db } from "../src/db/database.js";
 import { TOKEN_HEADER } from "../src/security/localGuard.js";
 import { buildServer } from "../src/server.js";
+import { createHarness, type Harness } from "./harness.js";
 
 const PORT = 4317;
 const HOST = `127.0.0.1:${PORT}`;
@@ -21,10 +21,11 @@ const report: EngineReport = {
 let db: Db;
 let app: FastifyInstance;
 let runs: boolean[] = [];
+let h: Harness;
 
 beforeEach(async () => {
-  db = openDatabase(":memory:");
-  runMigrations(db);
+  h = createHarness();
+  db = h.db;
   runs = [];
   app = await buildServer({
     port: PORT,
@@ -38,6 +39,13 @@ beforeEach(async () => {
         return Promise.resolve(report);
       },
     },
+    dataDir: h.dataDir,
+    maxUploadBytes: 1024 * 1024,
+    run: h.run,
+    findExecutable: h.findExecutable,
+    now: () => h.clock,
+    pipeline: h.pipeline,
+    kickWorker: () => undefined,
   });
   app.post("/api/test-write", (_req, reply) => reply.send({ ok: true }));
   await app.ready();
@@ -45,7 +53,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await app.close();
-  db.close();
+  h.cleanup();
 });
 
 describe("local guard", () => {

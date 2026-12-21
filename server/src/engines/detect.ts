@@ -1,4 +1,3 @@
-import path from "node:path";
 import {
   BLOCKED_API_KEY_VARS,
   type EngineCheck,
@@ -7,25 +6,29 @@ import {
 } from "@powsy/shared";
 import { z } from "zod";
 import { readEnv, type RunOptions, type RunResult } from "../proc/run.js";
+import { AGY_CREDITS_FIX, readAgyCredits } from "./agyConfig.js";
 
 /**
  * AI Engines preflight. Checks, without spending quota unless asked:
  * - no API key variables are set (they would switch a CLI to paid API billing)
  * - Claude Code is installed and signed in with a Claude subscription (required)
  * - FFmpeg and ffprobe are installed (required)
- * - Antigravity CLI (`agy`) works (optional, experimental; a "deep" run sends one test prompt)
- * - faster-whisper is installed in the app's own Python environment (optional)
+ * - Antigravity CLI (`agy`) is signed in (optional, experimental). Signed in counts as ready:
+ *   the first real call is the test, and the pipeline falls back to Claude if it fails.
+ *   A "deep" run sends one test prompt for anyone who wants to check sooner.
+ * - Antigravity's paid AI credits are switched off (agy is only used while they are)
+ * No local AI model is used: speech is understood by Gemini through agy.
  * Account details printed by the CLIs (emails, org names) are never copied into the report.
  */
 
 export interface DetectDeps {
   readonly env: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
-  /** The app's data folder; the Whisper environment lives inside it. */
-  readonly dataDir: string;
+  /** The user's home folder, where Antigravity keeps its settings. */
+  readonly homeDir: string;
   readonly findExecutable: (name: string) => Promise<string | null>;
   readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
-  readonly fileExists: (file: string) => Promise<boolean>;
+  readonly readTextFile: (file: string) => Promise<string>;
   readonly now?: () => Date;
 }
 
@@ -42,14 +45,6 @@ export const AGY_PROMPT_ARGS = (prompt: string): string[] => ["-p", prompt, "--o
 
 const AGY_ISSUE_URL = "https://github.com/google-antigravity/antigravity-cli/issues/76";
 const SMALL_OUTPUT = 64 * 1024;
-
-export const WHISPER_ENV_DIR = "whisper-env";
-
-export function whisperPython(dataDir: string, platform: NodeJS.Platform): string {
-  const p = platform === "win32" ? path.win32 : path.posix;
-  const env = p.join(dataDir, WHISPER_ENV_DIR);
-  return platform === "win32" ? p.join(env, "Scripts", "python.exe") : p.join(env, "bin", "python");
-}
 
 function check(
   id: EngineCheckId,
@@ -213,7 +208,7 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
         return untested("warn", "Antigravity CLI is installed but not signed in.", "Run agy login in a terminal and sign in with your Google AI Pro account.");
       }
       if (status.exitCode === 0) {
-        return untested("warn", "Signed in. Not tested yet.", "Press Test Gemini to send one short test prompt.");
+        return untested("ok", "Signed in. Gemini takes video work; its first real call is the test, and Claude takes over if it fails.");
       }
     } catch {
       // Fall through to the generic message.
@@ -259,32 +254,27 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
     : result("warn", "The test prompt did not succeed.", signInFix);
 }
 
-/* ---------- Local Whisper ---------- */
+/* ---------- Antigravity paid credits ---------- */
 
-async function whisperCheck(deps: DetectDeps): Promise<EngineCheck> {
-  const label = "Local Whisper (faster-whisper)";
-  const python = whisperPython(deps.dataDir, deps.platform);
-  const env = path.dirname(path.dirname(python));
-  const setup = `Optional. Run: uv venv --python 3.12 "${env}" and then: uv pip install --python "${python}" faster-whisper`;
-  const result = (status: EngineCheck["status"], detail: string, fix: string | null = null) =>
-    check("whisper", label, false, status, detail, fix);
-
-  if (!(await deps.fileExists(python))) {
-    return result("warn", "Not set up yet, so the SEO bot can't transcribe videos.", setup);
-  }
-  try {
-    const res = await deps.run(python, {
-      args: ["-c", "import faster_whisper; print(faster_whisper.__version__)"],
-      timeoutMs: 60_000,
-      maxOutputBytes: SMALL_OUTPUT,
-    });
-    const version = res.stdout.trim().split(/\r?\n/, 1)[0] ?? "";
-    if (res.exitCode === 0 && /^[\w.+-]{1,40}$/.test(version)) {
-      return result("ok", `faster-whisper ${version} is ready.`);
-    }
-    return result("warn", "The Whisper environment exists but faster-whisper is not installed in it.", setup);
-  } catch {
-    return result("warn", "The Whisper environment's Python could not be started.", setup);
+async function agyCreditsCheck(deps: DetectDeps): Promise<EngineCheck> {
+  const label = "Antigravity paid AI credits are off";
+  const exe = await deps.findExecutable("agy");
+  if (exe === null) return check("agy-credits", label, false, "warn", "Skipped because Antigravity CLI is not installed.");
+  const credits = await readAgyCredits(deps.readTextFile, deps.homeDir, deps.platform);
+  switch (credits.state) {
+    case "off":
+      return check("agy-credits", label, false, "ok", "Use AI Credits is off, so Gemini only uses your Google AI Pro quota.");
+    case "on":
+      return check(
+        "agy-credits",
+        label,
+        false,
+        "fail",
+        "Use AI Credits is on, so Gemini could buy credits when your quota runs out. Gemini stays off until it is turned off.",
+        AGY_CREDITS_FIX,
+      );
+    case "unknown":
+      return check("agy-credits", label, false, "warn", `${credits.reason} Gemini stays off until this is confirmed.`, AGY_CREDITS_FIX);
   }
 }
 
@@ -298,25 +288,26 @@ export interface DetectResult {
 
 export async function detectEnginesDetailed(deps: DetectDeps, opts: DetectOptions): Promise<DetectResult> {
   const now = deps.now ?? (() => new Date());
-  const [claude, ffmpeg, ffprobe, agy, whisper] = await Promise.all([
+  const [claude, ffmpeg, ffprobe, agy, credits] = await Promise.all([
     claudeChecks(deps),
     toolCheck(deps, "ffmpeg"),
     toolCheck(deps, "ffprobe"),
     antigravityCheck(deps, opts),
-    whisperCheck(deps),
+    agyCreditsCheck(deps),
   ]);
   const antigravity = agy.check;
   const apiKeys = apiKeyCheck(deps.env);
-  const checks = [apiKeys, ...claude, antigravity, ffmpeg, ffprobe, whisper];
+  const checks = [apiKeys, ...claude, antigravity, credits, ffmpeg, ffprobe];
   const keysOk = apiKeys.status !== "fail";
+  const geminiReady = keysOk && antigravity.status === "ok" && credits.status === "ok";
   const report: EngineReport = {
     checkedAt: now().toISOString(),
     ready: checks.every((c) => !c.required || c.status !== "fail"),
     engines: {
       "claude-cli": keysOk && claude.every((c) => c.status !== "fail"),
-      "antigravity-cli": keysOk && antigravity.status === "ok",
+      "antigravity-cli": geminiReady,
     },
-    transcription: whisper.status === "ok",
+    transcription: geminiReady,
     checks,
   };
   return { report, antigravityTest: agy.tested ? antigravity : null };

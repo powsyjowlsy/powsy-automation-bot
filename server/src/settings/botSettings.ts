@@ -18,6 +18,29 @@ export interface LoadedSettings<K extends BotId> {
 
 const RowSchema = z.object({ params_json: z.string(), updated_at: z.string() });
 
+/**
+ * Drops settings an older version saved but this one no longer has (for example the
+ * SEO bot's whisperModel), so the bot's other saved settings still load. The stored
+ * row is not rewritten; the next save stores the cleaned settings.
+ */
+function withoutRetiredKeys(json: unknown, retired: readonly string[]): unknown {
+  if (retired.length === 0 || typeof json !== "object" || json === null || Array.isArray(json)) return json;
+  return Object.fromEntries(Object.entries(json).filter(([key]) => !retired.includes(key)));
+}
+
+/** Loads every bot's settings at once, for a pipeline run. */
+export function loadAllBotParams(db: Db): BotParamsMap {
+  return {
+    loader: loadBotSettings(db, "loader").params,
+    editor: loadBotSettings(db, "editor").params,
+    rvs: loadBotSettings(db, "rvs").params,
+    seo: loadBotSettings(db, "seo").params,
+    scheduler: loadBotSettings(db, "scheduler").params,
+    manager: loadBotSettings(db, "manager").params,
+    posting: loadBotSettings(db, "posting").params,
+  };
+}
+
 export function loadBotSettings<K extends BotId>(db: Db, bot: K): LoadedSettings<K> {
   const def = BOT_REGISTRY[bot];
   const raw = db.prepare("SELECT params_json, updated_at FROM bot_settings WHERE bot_id = ?").get(bot);
@@ -31,7 +54,7 @@ export function loadBotSettings<K extends BotId>(db: Db, bot: K): LoadedSettings
   } catch {
     json = undefined;
   }
-  const parsed = def.schema.safeParse(json);
+  const parsed = def.schema.safeParse(withoutRetiredKeys(json, def.retiredKeys));
   return parsed.success
     ? { bot, params: parsed.data, source: "saved", savedWasInvalid: false, updatedAt: row.updated_at }
     : { bot, params: def.defaults, source: "default", savedWasInvalid: true, updatedAt: row.updated_at };

@@ -1,14 +1,36 @@
-import { access, constants } from "node:fs/promises";
+import { access, constants, readFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { defaultRepoRoot, loadConfig } from "./config.js";
 import { appendLog } from "./db/botLog.js";
 import { openDatabase } from "./db/database.js";
 import { runMigrations } from "./db/migrations.js";
 import { createEngineMonitor } from "./engines/detect.js";
 import { logEngineReport } from "./engines/logReport.js";
+import { Pipeline } from "./pipeline/orchestrator.js";
+import { Worker } from "./pipeline/worker.js";
 import { findExecutable, runProcess } from "./proc/run.js";
 import { newSessionToken } from "./security/localGuard.js";
 import { APP_NAME, buildServer } from "./server.js";
+
+async function fileExists(file: string): Promise<boolean> {
+  try {
+    await access(file, constants.F_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Waits `ms`, or less if the signal fires. Never rejects. */
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  try {
+    await delay(ms, undefined, signal ? { signal } : {});
+  } catch {
+    // Aborted: the caller checks the signal itself.
+  }
+}
 
 async function main(): Promise<void> {
   const config = loadConfig(process.env, defaultRepoRoot());
@@ -28,21 +50,19 @@ async function main(): Promise<void> {
       appendLog(db, { bot: "system", level: "info", message: `Database updated (migrations ${applied.join(", ")}).` });
     }
 
+    const now = (): Date => new Date();
+    const find = (name: string): Promise<string | null> => findExecutable(name, { env: process.env, platform: process.platform });
+    const readTextFile = (file: string): Promise<string> => readFile(file, "utf8");
+    const homeDir = os.homedir();
+
     const engines = createEngineMonitor(
       {
         env: process.env,
         platform: process.platform,
-        dataDir: config.dataDir,
-        findExecutable: (name) => findExecutable(name, { env: process.env, platform: process.platform }),
+        homeDir,
+        findExecutable: find,
         run: runProcess,
-        fileExists: async (file) => {
-          try {
-            await access(file, constants.F_OK);
-            return true;
-          } catch {
-            return false;
-          }
-        },
+        readTextFile,
       },
       (r) => {
         logEngineReport(db, r);
@@ -52,20 +72,45 @@ async function main(): Promise<void> {
     // Quick check at startup: no test prompts, so no quota is spent.
     const report = await engines.run({ deep: false });
 
+    const pipeline = new Pipeline({
+      db,
+      dataDir: config.dataDir,
+      engines,
+      run: runProcess,
+      findExecutable: find,
+      fileExists,
+      readTextFile,
+      homeDir,
+      platform: process.platform,
+      now,
+      sleep,
+    });
+    const worker = new Worker({ db, pipeline, now });
+
     const app = await buildServer({
       port: config.port,
       db,
       token: newSessionToken(),
       engines,
       clientDistDir: config.clientDistDir,
+      dataDir: config.dataDir,
+      maxUploadBytes: config.maxUploadBytes,
+      run: runProcess,
+      findExecutable: find,
+      now,
+      pipeline,
+      kickWorker: () => {
+        worker.kick();
+      },
     });
 
     const shutdown = (signal: string): void => {
       if (closing) return;
       closing = true;
       console.log(`\n${signal} received, shutting down.`);
-      app
-        .close()
+      worker
+        .stop()
+        .then(() => app.close())
         .catch((err: unknown) => {
           console.error("Error while closing the server:", err);
         })
@@ -82,6 +127,7 @@ async function main(): Promise<void> {
     });
 
     await app.listen({ host: config.host, port: config.port });
+    worker.start();
     console.log(`${APP_NAME} is running at http://${config.host}:${config.port}`);
     if (!report.ready) console.warn("Some engine checks failed. Open the page above to see how to fix them.");
   } catch (err) {
