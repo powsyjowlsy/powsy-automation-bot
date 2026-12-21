@@ -118,6 +118,60 @@ describe("pipeline", () => {
     expect(h.pipeline.mustGetBatch(batch.id).state).toBe("done");
   });
 
+  it("uses Claude's frames when Gemini can't start, and stays on Claude until the next check", async () => {
+    h.agy = () => result({ exitCode: 1, stderr: "Not logged in. Run agy login." });
+    h.claude = (call) =>
+      call.args.includes("Read") ? claudeOk({ transcript: "", language: "none", onScreen: "A sink." }) : claudeOk(captionsFor(["tiktok", "instagram"]));
+    const first = await load("one.mp4", "bytes-1");
+    const second = await load("two.mp4", "bytes-2");
+    const batch = await h.pipeline.startBatch([first, second]);
+    await drain();
+
+    expect(h.pipeline.mustGetBatch(batch.id).state).toBe("done");
+    expect(getTranscript(h.db, first)?.source).toBe("claude-frames");
+    expect(getTranscript(h.db, second)?.source).toBe("claude-frames");
+    // One failed sign-in is enough: the second video doesn't try Gemini again.
+    expect(callsTo("agy").length).toBe(1);
+    const logs = h.db.prepare("SELECT message FROM bot_log WHERE message LIKE 'Gemini couldn''t start%'").all();
+    expect(logs.length).toBe(1);
+
+    // A new engine check (here: a fresh report object) lets Gemini try again.
+    h.report = readyReport(true);
+    h.agy = () => agyOk(UNDERSTOOD);
+    const third = await load("three.mp4", "bytes-3");
+    await h.pipeline.startBatch([third]);
+    await drain();
+    expect(getTranscript(h.db, third)?.source).toBe("antigravity-cli");
+  });
+
+  it("uses Claude's frames for one video when Gemini keeps failing on it", async () => {
+    h.agy = () => result({ timedOut: true, exitCode: null });
+    h.claude = (call) =>
+      call.args.includes("Read") ? claudeOk({ transcript: "", language: "none", onScreen: "A sink." }) : claudeOk(captionsFor(["tiktok", "instagram"]));
+    const id = await load();
+    const batch = await h.pipeline.startBatch([id]);
+    await drain();
+    expect(getTranscript(h.db, id)?.source).toBe("claude-frames");
+    expect(h.pipeline.mustGetBatch(batch.id).state).toBe("done");
+    // The default retry cap applies to Gemini too, and every try counts.
+    expect(callsTo("agy").length).toBe(DEFAULT_MANAGER.maxRetriesPerBot + 1);
+  });
+
+  it("writes captions with Claude when the SEO bot is set to Gemini and Gemini can't start", async () => {
+    saveBotSettings(h.db, "seo", { ...DEFAULT_SEO, assignedEngine: "antigravity-cli", modelHint: "gemini-pro" });
+    let n = 0;
+    // The first agy call (understanding) works; the caption call finds agy signed out.
+    h.agy = () => (n++ === 0 ? agyOk(UNDERSTOOD) : result({ exitCode: 1, stderr: "Not logged in. Run agy login." }));
+    const id = await load();
+    await h.pipeline.startBatch([id]);
+    await drain();
+    expect(getVideo(h.db, id)?.status).toBe("ready");
+    const claudeCaption = callsTo("claude")[0];
+    expect(claudeCaption?.stdin).toContain(UNDERSTOOD.transcript);
+    // Gemini's model name isn't passed to Claude.
+    expect(claudeCaption?.args).not.toContain("gemini-pro");
+  });
+
   it("tries the WAV when Gemini can't hear the video", async () => {
     let n = 0;
     h.agy = () => (n++ === 0 ? agyOk({ ...UNDERSTOOD, transcript: "CANNOT_HEAR" }) : agyOk(UNDERSTOOD));

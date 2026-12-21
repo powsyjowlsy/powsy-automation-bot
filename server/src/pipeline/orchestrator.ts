@@ -31,7 +31,7 @@ import {
 } from "../bots/seo.js";
 import { CANNOT_HEAR, UNDERSTAND_JSON_SCHEMA, claudeFramesPrompt, geminiUnderstandPrompt } from "../bots/understand.js";
 import type { EngineMonitor } from "../engines/detect.js";
-import { callEngine, chooseEngine, type CallContext, type EngineCallDeps } from "../engines/engineCalls.js";
+import { EngineFailedError, EngineSetupError, callEngine, chooseEngine, type CallContext, type EngineCallDeps } from "../engines/engineCalls.js";
 import { extractAudio, extractFrames } from "../media/ffmpeg.js";
 import { mediaDirs } from "../media/paths.js";
 import { MediaError, probeFile } from "../media/probe.js";
@@ -92,7 +92,32 @@ export function enabledPlatforms(posting: PostingParams): Platform[] {
 }
 
 export class Pipeline {
+  /**
+   * The engine report on which a real Gemini call failed to start (not signed in, agy
+   * missing, paid credits not confirmed off). Gemini is skipped while that report is the
+   * latest; the next engine check makes a new report, so fixing it and pressing Check
+   * again turns Gemini back on.
+   */
+  private geminiDownOn: EngineReport | null = null;
+
   constructor(private readonly deps: PipelineDeps) {}
+
+  /** The report as the pipeline should use it: Gemini off if it already failed to start on this one. */
+  private usable(report: EngineReport): EngineReport {
+    if (this.geminiDownOn !== report) return report;
+    return { ...report, engines: { ...report.engines, "antigravity-cli": false }, transcription: false };
+  }
+
+  private markGeminiDown(report: EngineReport, err: EngineSetupError, videoId: string): void {
+    this.geminiDownOn = report;
+    this.log(
+      "seo",
+      "warn",
+      "warning",
+      `Gemini couldn't start: ${err.message} Claude does this work until it's fixed. Fix it on the AI Engines card, then press Check again.`,
+      videoId,
+    );
+  }
 
   private log(bot: LogSource, level: LogLevel, kind: EventKind, message: string, videoId: string | null = null): void {
     appendLog(this.deps.db, { bot, level, kind, message, videoId }, this.deps.now());
@@ -292,22 +317,26 @@ export class Pipeline {
       return t;
     };
 
-    if (report.transcription) {
+    if (this.usable(report).transcription) {
       this.log("seo", "info", "progress", "Gemini is watching and listening to the video.", video.id);
       const tries: { file: string; kind: "video" | "audio" }[] = [{ file: video.storedPath, kind: "video" }];
       if (video.audioPath !== null) tries.push({ file: video.audioPath, kind: "audio" });
       for (const t of tries) {
-        const u = await callEngine(this.deps, ctx, {
-          engine: "antigravity-cli",
-          prompt: geminiUnderstandPrompt(path.basename(t.file), t.kind),
-          schema: MediaUnderstandingSchema,
-          jsonSchema: UNDERSTAND_JSON_SCHEMA,
-          // Measured on 2026-12-21: a 14 s 720p clip took agy 120 s. Generous on purpose.
-          timeoutMs: Math.min(15 * 60_000, 180_000 + 6000 * seconds),
-          modelHint: null,
-          cwd: path.dirname(t.file),
-          signal,
-        });
+        let u: MediaUnderstanding;
+        try {
+          u = await this.listen(ctx, t, seconds, signal);
+        } catch (err) {
+          // Quota, budget and stop requests still end the job; only a Gemini that can't
+          // start or keeps failing hands the video to Claude's frames.
+          if (err instanceof EngineSetupError) {
+            this.markGeminiDown(report, err, video.id);
+          } else if (err instanceof EngineFailedError) {
+            this.log("seo", "warn", "warning", `Gemini failed on this video (${err.message}). Claude will look at still frames instead, so speech is missed.`, video.id);
+          } else {
+            throw err;
+          }
+          break;
+        }
         if (u.transcript.trim() !== CANNOT_HEAR) {
           this.log("seo", "info", "progress", u.transcript.length > 0 ? `Heard ${u.transcript.length} characters of speech (${u.language}).` : "No speech in this video.", video.id);
           return save("antigravity-cli", u);
@@ -335,6 +364,21 @@ export class Pipeline {
     return save("claude-frames", { ...u, transcript: "", language: "none" });
   }
 
+  /** One Gemini pass over a video or WAV file, run from the file's own folder. */
+  private listen(ctx: CallContext, t: { file: string; kind: "video" | "audio" }, seconds: number, signal: AbortSignal): Promise<MediaUnderstanding> {
+    return callEngine(this.deps, ctx, {
+      engine: "antigravity-cli",
+      prompt: geminiUnderstandPrompt(path.basename(t.file), t.kind),
+      schema: MediaUnderstandingSchema,
+      jsonSchema: UNDERSTAND_JSON_SCHEMA,
+      // Measured on 2026-12-21: 14 s took agy 120 s, 58 s took 157 s. Generous on purpose.
+      timeoutMs: Math.min(15 * 60_000, 180_000 + 6000 * seconds),
+      modelHint: null,
+      cwd: path.dirname(t.file),
+      signal,
+    });
+  }
+
   private async runSeo(video: StoredVideo, batch: Batch, params: BotParamsMap, signal: AbortSignal): Promise<void> {
     const { db } = this.deps;
     this.log("seo", "info", "started", `Writing captions for ${video.originalName}.`, video.id);
@@ -343,24 +387,37 @@ export class Pipeline {
 
     const platforms = enabledPlatforms(params.posting);
     const affiliate = batch.affiliateMode ? params.seo.affiliate : null;
-    const { engine, fallbackReason } = chooseEngine(params.seo.assignedEngine, report);
-    if (fallbackReason !== null) this.log("seo", "warn", "warning", fallbackReason, video.id);
+    // usable() again: understanding may just have found that Gemini can't start.
+    const choice = chooseEngine(params.seo.assignedEngine, this.usable(report));
+    if (choice.fallbackReason !== null) this.log("seo", "warn", "warning", choice.fallbackReason, video.id);
+    let engine = choice.engine;
 
     const quietDir = path.join(mediaDirs(this.deps.dataDir, params.loader.stagingDir).work, "engine-cwd");
     await mkdir(quietDir, { recursive: true });
     const prompt = buildCaptionPrompt({ params: params.seo, platforms, transcript, note: video.note, affiliate });
     const ctx = this.callContext(batch, video, params, signal);
-    const ask = (text: string): Promise<CaptionDraft> =>
+    const askOnce = (text: string): Promise<CaptionDraft> =>
       callEngine(this.deps, ctx, {
         engine,
         prompt: text,
         schema: CaptionDraftSchema,
         jsonSchema: captionJsonSchema(platforms),
         timeoutMs: engine === "claude-cli" ? 180_000 : 240_000,
-        modelHint: params.seo.modelHint,
+        // A model name is per engine, so it only applies to the engine it was set for.
+        modelHint: engine === params.seo.assignedEngine ? params.seo.modelHint : null,
         cwd: quietDir,
         signal,
       });
+    const ask = async (text: string): Promise<CaptionDraft> => {
+      try {
+        return await askOnce(text);
+      } catch (err) {
+        if (!(err instanceof EngineSetupError) || engine !== "antigravity-cli") throw err;
+        this.markGeminiDown(report, err, video.id);
+        engine = "claude-cli";
+        return askOnce(text);
+      }
+    };
 
     let result = finalizeCaptions(await ask(prompt), params.seo, platforms, affiliate);
     if (result.problems.length > 0) {

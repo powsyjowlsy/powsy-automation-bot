@@ -127,8 +127,11 @@ describe("detectEngines", () => {
       const calls: string[] = [];
       const r = await detectEngines(withAgy(undefined, calls), quick);
       expect(calls.filter((c) => c.startsWith("/bin/agy"))).toEqual(["/bin/agy login --status"]);
-      expect(byId(r, "antigravity")?.detail).toBe("Signed in. Not tested yet.");
-      expect(r.engines["antigravity-cli"]).toBe(false);
+      expect(byId(r, "antigravity")?.status).toBe("ok");
+      expect(byId(r, "antigravity")?.detail).toContain("first real call is the test");
+      // Signed in and paid credits off is enough: no test prompt needed first.
+      expect(r.engines["antigravity-cli"]).toBe(true);
+      expect(r.transcription).toBe(true);
     });
 
     it("says when agy is installed but signed out", async () => {
@@ -203,8 +206,8 @@ describe("createEngineMonitor", () => {
     const monitor = createEngineMonitor(d);
     const [a, b] = await Promise.all([monitor.run(quick), monitor.run(deep)]);
     expect(a).not.toBe(b);
-    expect(a.checks.find((c) => c.id === "antigravity")?.status).toBe("warn");
-    expect(b.checks.find((c) => c.id === "antigravity")?.status).toBe("ok");
+    expect(a.checks.find((c) => c.id === "antigravity")?.detail).toContain("Signed in");
+    expect(b.checks.find((c) => c.id === "antigravity")?.detail).toContain("test prompt worked");
     expect(monitor.latest()).toBe(b);
   });
 

@@ -20,7 +20,7 @@ No AI model runs on your computer. All AI work goes through your Claude Pro and 
 | Node.js 22.13 or newer (LTS). No C++ build tools needed | https://nodejs.org |
 | FFmpeg and ffprobe on your PATH | macOS: `brew install ffmpeg`. Windows: `winget install Gyan.FFmpeg` |
 | Claude Code, signed in with your Pro account | Use the native installer: https://code.claude.com/docs/en/setup. On Windows the app needs `claude.exe`; the npm `.cmd` shim is not supported |
-| Antigravity CLI (optional) | Install from https://antigravity.google/docs/cli/install, then sign in once with `agy login`. Then press **Test Gemini** in the app. Keep **Use AI Credits** off in Antigravity's settings: the app won't call agy unless `~/.gemini/config/config.json` says it is off |
+| Antigravity CLI (optional) | Install from https://antigravity.google/docs/cli/install, then sign in once with `agy login`. Once signed in, Gemini is used straight away: its first real call is the test, and if it fails Claude takes over until you fix it and press **Check again**. Keep **Use AI Credits** off in Antigravity's settings: the app won't call agy unless `~/.gemini/config/config.json` says it is off |
 | Claude in Chrome extension | Needed for posting |
 
 **Do not set `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`.** Any of them switches a CLI from your subscription to pay-per-use API billing. The app refuses to run bots while one is set, and never passes them to child processes.
@@ -33,7 +33,7 @@ npm run build
 npm start
 ```
 
-Then open http://127.0.0.1:4317. The AI Engines card shows anything that still needs fixing. **Check again** re-runs the checks without using any quota; **Test Gemini** sends Antigravity one short prompt.
+Then open http://127.0.0.1:4317. The AI Engines card shows anything that still needs fixing. **Check again** re-runs the checks without using any quota; **Test Gemini** sends Antigravity one short prompt, if you want to know it works before a batch.
 
 Settings, via environment variables:
 

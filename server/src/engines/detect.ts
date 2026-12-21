@@ -13,7 +13,9 @@ import { AGY_CREDITS_FIX, readAgyCredits } from "./agyConfig.js";
  * - no API key variables are set (they would switch a CLI to paid API billing)
  * - Claude Code is installed and signed in with a Claude subscription (required)
  * - FFmpeg and ffprobe are installed (required)
- * - Antigravity CLI (`agy`) works (optional, experimental; a "deep" run sends one test prompt)
+ * - Antigravity CLI (`agy`) is signed in (optional, experimental). Signed in counts as ready:
+ *   the first real call is the test, and the pipeline falls back to Claude if it fails.
+ *   A "deep" run sends one test prompt for anyone who wants to check sooner.
  * - Antigravity's paid AI credits are switched off (agy is only used while they are)
  * No local AI model is used: speech is understood by Gemini through agy.
  * Account details printed by the CLIs (emails, org names) are never copied into the report.
@@ -206,7 +208,7 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
         return untested("warn", "Antigravity CLI is installed but not signed in.", "Run agy login in a terminal and sign in with your Google AI Pro account.");
       }
       if (status.exitCode === 0) {
-        return untested("warn", "Signed in. Not tested yet.", "Press Test Gemini to send one short test prompt.");
+        return untested("ok", "Signed in. Gemini takes video work; its first real call is the test, and Claude takes over if it fails.");
       }
     } catch {
       // Fall through to the generic message.
