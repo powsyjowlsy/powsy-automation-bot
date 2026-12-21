@@ -6,6 +6,8 @@ import { BotSettingsModal } from "./panels/BotSettingsModal";
 import { browserEventSource, connectLogStream } from "./store/logStream";
 import { appStore, useAppStore } from "./store/useAppStore";
 import { applyTheme, saveTheme, type Theme } from "./theme";
+import { VideoDetailModal } from "./videos/VideoDetailModal";
+import { VideosCard } from "./videos/VideosCard";
 import { CanvasView } from "./views/CanvasView";
 
 function ModalHost(): ReactElement | null {
@@ -16,6 +18,7 @@ function ModalHost(): ReactElement | null {
   }, [setOpenModal]);
   if (open.kind === "engines") return <EnginesModal onClosed={closed} />;
   if (open.kind === "bot") return <BotSettingsModal key={open.id} id={open.id} onClosed={closed} />;
+  if (open.kind === "video") return <VideoDetailModal key={open.id} id={open.id} onClosed={closed} />;
   return null;
 }
 
@@ -38,6 +41,9 @@ export function App({ initialTheme }: { readonly initialTheme: Theme }): ReactEl
       <TopBar theme={theme} onThemeChange={changeTheme} />
       <main className="content">
         <CanvasView />
+        <div className="work-grid">
+          <VideosCard />
+        </div>
         <BotLog />
       </main>
       <ModalHost />
