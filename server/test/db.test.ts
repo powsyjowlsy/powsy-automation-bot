@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { appendLog, recentLogs } from "../src/db/botLog.js";
+import { appendLog, eventsAfter, recentLogs } from "../src/db/botLog.js";
 import { openDatabase, type Db } from "../src/db/database.js";
 import { MIGRATIONS, runMigrations } from "../src/db/migrations.js";
 import { logEngineReport } from "../src/engines/logReport.js";
 import { loadBotSettings, saveBotSettings } from "../src/settings/botSettings.js";
-import { DEFAULT_RVS, DEFAULT_SCHEDULER } from "@powsy/shared";
+import { DEFAULT_RVS, DEFAULT_SCHEDULER, DEFAULT_SEO } from "@powsy/shared";
 
 let db: Db;
 
@@ -29,9 +29,15 @@ describe("runMigrations", () => {
     const first = MIGRATIONS[0];
     if (first === undefined) throw new Error("no migrations");
     expect(runMigrations(db, [first])).toEqual([1]);
-    appendLog(db, { bot: "system", level: "info", message: "from phase 1" });
+    // Written the way phase 1 wrote it: before the kind column existed.
+    db.prepare("INSERT INTO bot_log (at, bot, level, message) VALUES (?, 'system', 'warn', 'from phase 1')").run("2026-12-20T00:00:00.000Z");
     expect(runMigrations(db)).toEqual(MIGRATIONS.slice(1).map((m) => m.id));
     expect(recentLogs(db, 5).map((l) => l.message)).toEqual(["from phase 1"]);
+    // Old lines get a kind from their level when streamed.
+    expect(eventsAfter(db, 0, 5).map((e) => e.kind)).toEqual(["warning"]);
+    for (const t of ["batches", "batch_videos", "cli_calls", "video_transcripts", "app_settings", "transcripts"]) {
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(t)).toBeDefined();
+    }
     const cols = db.prepare("SELECT name FROM pragma_table_info('videos')").all().map((c) => String(c["name"]));
     expect(cols).toEqual(expect.arrayContaining(["audio_path", "batch_tag"]));
   });
@@ -91,7 +97,7 @@ describe("logEngineReport", () => {
       ready: false,
       checks: [
         { id: "ffmpeg", label: "FFmpeg is installed", required: true, status: "fail", detail: "missing", fix: null },
-        { id: "whisper", label: "Local Whisper", required: false, status: "warn", detail: "not set up", fix: null },
+        { id: "agy-credits", label: "Antigravity paid AI credits are off", required: false, status: "warn", detail: "not confirmed", fix: null },
       ],
     });
     logEngineReport(db, { ...base, ready: true, checks: [] });
@@ -99,7 +105,7 @@ describe("logEngineReport", () => {
     expect(logs.map((l) => l.message)).toEqual([
       "Engine check passed. Bots can run.",
       "Engine check found problems. Bots stay off until they are fixed.",
-      "Local Whisper: not set up",
+      "Antigravity paid AI credits are off: not confirmed",
       "FFmpeg is installed: missing",
     ]);
     expect(logs.map((l) => l.level)).toEqual(["info", "warn", "warn", "error"]);
@@ -140,5 +146,18 @@ describe("bot settings", () => {
     const s = loadBotSettings(db, "rvs");
     expect(s).toMatchObject({ source: "default", savedWasInvalid: true });
     expect(db.prepare("SELECT COUNT(*) AS n FROM bot_settings").get()).toEqual({ n: 1 });
+  });
+});
+
+describe("retired settings", () => {
+  it("still loads SEO settings saved with the old whisperModel field", () => {
+    runMigrations(db);
+    const old = { ...DEFAULT_SEO, customRules: ["Keep it short"], whisperModel: "small" };
+    db.prepare("INSERT INTO bot_settings (bot_id, params_json, updated_at) VALUES ('seo', ?, ?)").run(JSON.stringify(old), "2026-12-21T00:00:00.000Z");
+    const loaded = loadBotSettings(db, "seo");
+    expect(loaded.source).toBe("saved");
+    expect(loaded.savedWasInvalid).toBe(false);
+    expect(loaded.params.customRules).toEqual(["Keep it short"]);
+    expect("whisperModel" in loaded.params).toBe(false);
   });
 });

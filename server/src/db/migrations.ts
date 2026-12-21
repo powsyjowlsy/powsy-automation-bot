@@ -155,6 +155,74 @@ ALTER TABLE videos ADD COLUMN audio_path TEXT;
 ALTER TABLE videos ADD COLUMN batch_tag TEXT CHECK (batch_tag IS NULL OR length(batch_tag) <= 60);
 `,
   },
+  {
+    id: 3,
+    name: "pipeline: batches, AI call ledger, subscription transcripts",
+    // Adds only. The phase 1b transcripts table only accepts Whisper model names and
+    // is no longer written; it stays in place with whatever it holds.
+    sql: `
+CREATE TABLE app_settings (
+  key         TEXT PRIMARY KEY CHECK (length(key) BETWEEN 1 AND 60),
+  value_json  TEXT NOT NULL CHECK (json_valid(value_json) AND length(value_json) <= 65536),
+  updated_at  TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE batches (
+  id                TEXT PRIMARY KEY,
+  state             TEXT NOT NULL CHECK (state IN ('running','waiting','done','failed')),
+  stage             TEXT NOT NULL CHECK (stage IN ('loader','seo','scheduler','manager','finished')),
+  execution_mode    TEXT NOT NULL CHECK (execution_mode IN ('run-all','step-by-step')),
+  affiliate_mode    INTEGER NOT NULL CHECK (affiliate_mode IN (0, 1)),
+  cli_calls_budget  INTEGER NOT NULL CHECK (cli_calls_budget BETWEEN 1 AND 500),
+  cli_calls_used    INTEGER NOT NULL DEFAULT 0 CHECK (cli_calls_used >= 0 AND cli_calls_used <= cli_calls_budget),
+  audit_json        TEXT CHECK (audit_json IS NULL OR json_valid(audit_json)),
+  note              TEXT CHECK (note IS NULL OR length(note) <= 2000),
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE batch_videos (
+  batch_id  TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+  video_id  TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  position  INTEGER NOT NULL CHECK (position >= 0),
+  PRIMARY KEY (batch_id, video_id)
+) STRICT;
+
+CREATE TABLE cli_calls (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id       TEXT REFERENCES batches(id) ON DELETE SET NULL,
+  bot            TEXT NOT NULL CHECK (length(bot) BETWEEN 1 AND 40),
+  engine         TEXT NOT NULL CHECK (engine IN ('claude-cli','antigravity-cli')),
+  video_id       TEXT REFERENCES videos(id) ON DELETE SET NULL,
+  started_at     TEXT NOT NULL,
+  duration_ms    INTEGER NOT NULL CHECK (duration_ms >= 0),
+  outcome        TEXT NOT NULL CHECK (outcome IN ('ok','timeout','quota','auth','bad-output','failed')),
+  input_tokens   INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+  output_tokens  INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+  detail         TEXT CHECK (detail IS NULL OR length(detail) <= 500)
+) STRICT;
+CREATE INDEX cli_calls_batch ON cli_calls(batch_id);
+
+CREATE TABLE video_transcripts (
+  video_id    TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  source      TEXT NOT NULL CHECK (source IN ('antigravity-cli','claude-frames')),
+  language    TEXT NOT NULL CHECK (length(language) BETWEEN 1 AND 16),
+  text        TEXT NOT NULL CHECK (length(text) <= 20000),
+  on_screen   TEXT CHECK (on_screen IS NULL OR length(on_screen) <= 2000),
+  created_at  TEXT NOT NULL
+) STRICT;
+
+ALTER TABLE jobs ADD COLUMN batch_id TEXT REFERENCES batches(id) ON DELETE CASCADE;
+CREATE INDEX jobs_batch ON jobs(batch_id);
+
+ALTER TABLE posts ADD COLUMN timezone TEXT CHECK (timezone IS NULL OR length(timezone) <= 64);
+ALTER TABLE posts ADD COLUMN local_label TEXT CHECK (local_label IS NULL OR length(local_label) <= 80);
+ALTER TABLE posts ADD COLUMN visibility TEXT CHECK (visibility IS NULL OR visibility IN ('draft','scheduled','public'));
+ALTER TABLE posts ADD COLUMN batch_id TEXT REFERENCES batches(id) ON DELETE SET NULL;
+
+ALTER TABLE bot_log ADD COLUMN kind TEXT CHECK (kind IS NULL OR kind IN ('queued','started','progress','done','warning','failed'));
+`,
+  },
 ];
 
 function assertOrdered(migrations: readonly Migration[]): void {

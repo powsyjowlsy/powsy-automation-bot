@@ -54,6 +54,11 @@ export interface BotDefinition<K extends BotId> {
   readonly usesEngine: boolean;
   readonly schema: z.ZodType<BotParamsMap[K]>;
   readonly defaults: BotParamsMap[K];
+  /**
+   * Setting names that older versions saved and this version no longer has. They are
+   * dropped when saved settings load, so removing a setting doesn't reset the others.
+   */
+  readonly retiredKeys: readonly string[];
 }
 
 export type BotRegistry = { readonly [K in BotId]: BotDefinition<K> };
@@ -66,6 +71,7 @@ export const BOT_REGISTRY: BotRegistry = {
     usesEngine: false,
     schema: LoaderParamsSchema,
     defaults: DEFAULT_LOADER,
+    retiredKeys: [],
   },
   editor: {
     id: "editor",
@@ -74,6 +80,7 @@ export const BOT_REGISTRY: BotRegistry = {
     usesEngine: false,
     schema: EditorParamsSchema,
     defaults: DEFAULT_EDITOR,
+    retiredKeys: [],
   },
   rvs: {
     id: "rvs",
@@ -82,14 +89,16 @@ export const BOT_REGISTRY: BotRegistry = {
     usesEngine: true,
     schema: RvsParamsSchema,
     defaults: DEFAULT_RVS,
+    retiredKeys: [],
   },
   seo: {
     id: "seo",
     name: "SEO Caption",
-    summary: "Transcribes the video on this computer, then writes captions and hashtags.",
+    summary: "Has Gemini watch and listen to each video, then writes captions and hashtags.",
     usesEngine: true,
     schema: SeoParamsSchema,
     defaults: DEFAULT_SEO,
+    retiredKeys: ["whisperModel"],
   },
   scheduler: {
     id: "scheduler",
@@ -98,6 +107,7 @@ export const BOT_REGISTRY: BotRegistry = {
     usesEngine: false,
     schema: SchedulerParamsSchema,
     defaults: DEFAULT_SCHEDULER,
+    retiredKeys: [],
   },
   manager: {
     id: "manager",
@@ -106,6 +116,7 @@ export const BOT_REGISTRY: BotRegistry = {
     usesEngine: false,
     schema: ManagerParamsSchema,
     defaults: DEFAULT_MANAGER,
+    retiredKeys: [],
   },
   posting: {
     id: "posting",
@@ -114,6 +125,7 @@ export const BOT_REGISTRY: BotRegistry = {
     usesEngine: false,
     schema: PostingParamsSchema,
     defaults: DEFAULT_POSTING,
+    retiredKeys: [],
   },
 };
 

@@ -35,7 +35,7 @@ export const ENGINE_CHECK_IDS = [
   "antigravity",
   "ffmpeg",
   "ffprobe",
-  "whisper",
+  "agy-credits",
 ] as const;
 export const EngineCheckIdSchema = z.enum(ENGINE_CHECK_IDS);
 export type EngineCheckId = z.infer<typeof EngineCheckIdSchema>;
@@ -60,7 +60,11 @@ export const EngineReportSchema = z.object({
     "claude-cli": z.boolean(),
     "antigravity-cli": z.boolean(),
   }),
-  /** Local Whisper is installed, so the SEO bot can transcribe. */
+  /**
+   * Gemini can watch and hear videos: Antigravity CLI passed its test prompt and its
+   * paid AI credits are off. Without it the SEO bot falls back to Claude looking at
+   * still frames, which can't hear speech.
+   */
   transcription: z.boolean(),
   checks: z.array(EngineCheckSchema),
 });

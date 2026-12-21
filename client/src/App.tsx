@@ -69,7 +69,7 @@ function botName(source: LogSource): string {
 function EngineBadges({ report }: { readonly report: EngineReport }): ReactElement {
   const items = [
     ...ENGINE_IDS.map((id) => ({ key: id, label: ENGINE_LABELS[id], on: report.engines[id] })),
-    { key: "whisper", label: "Transcription (local Whisper)", on: report.transcription },
+    { key: "hearing", label: "Video listening (Gemini)", on: report.transcription },
   ];
   return (
     <ul className="badges" aria-label="Engines">

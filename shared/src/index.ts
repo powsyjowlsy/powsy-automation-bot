@@ -6,3 +6,4 @@ export * from "./pipeline.js";
 export * from "./schedule.js";
 export * from "./manager.js";
 export * from "./handoff.js";
+export * from "./batch.js";

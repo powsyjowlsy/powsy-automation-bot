@@ -42,7 +42,10 @@ export const LoaderParamsSchema = z.strictObject({
     .max(120)
     .regex(RELATIVE_DIR, "Use a folder name inside the app's data folder, like staging or batches/week1."),
   targetAspectRatio: AspectRatioSchema,
-  /** Extract a 16 kHz mono WAV with FFmpeg for transcription. */
+  /**
+   * Extract a 16 kHz mono WAV with FFmpeg. Gemini is sent the whole video; the WAV is
+   * the smaller file it gets instead when it can't read the video itself.
+   */
   autoExtractAudio: z.boolean(),
   batchTag: z.string().trim().min(1).max(60).nullable(),
 });
@@ -109,8 +112,6 @@ export type RvsParams = z.infer<typeof RvsParamsSchema>;
 
 /* ---------- 4. SEO Caption ---------- */
 
-export const WhisperModelSchema = z.enum(["tiny", "base", "small", "medium"]);
-export type WhisperModel = z.infer<typeof WhisperModelSchema>;
 export const CaptionLanguageSchema = z.enum(["auto", "en", "tl"]);
 
 const PlatformCapSchema = z.strictObject({
@@ -136,7 +137,7 @@ export const SeoParamsSchema = z.strictObject({
   assignedEngine: EngineIdSchema,
   /** Optional model name passed to the CLI's model flag. */
   modelHint: z.string().trim().max(80).regex(MODEL_HINT, "Letters, numbers, dot, dash, colon or underscore only.").nullable(),
-  whisperModel: WhisperModelSchema,
+  /** Caption language. "auto" follows the spoken language, Taglish included. */
   language: CaptionLanguageSchema,
   /** Rule chips: niche, tone, hooks, CTA, banned words. */
   customRules: z.array(z.string().trim().min(1).max(200)).max(30),
@@ -245,7 +246,7 @@ export const DEFAULT_EDITOR: EditorParams = {
   trimSilence: { enabled: true, noiseDb: -35, minDurationSec: 0.6 },
   normalizeLoudness: { enabled: true, targetLufs: -14 },
   watermarkPath: null,
-  // Off until local Whisper is installed, since captions need a transcript.
+  // Off by default: burned captions need a transcript, which needs Gemini (Antigravity CLI).
   burnCaptions: { enabled: false, stylePreset: "clean" },
 };
 
@@ -267,7 +268,6 @@ export const DEFAULT_RVS: RvsParams = {
 export const DEFAULT_SEO: SeoParams = {
   assignedEngine: DEFAULT_ENGINE,
   modelHint: null,
-  whisperModel: "small",
   language: "auto",
   customRules: [],
   platformCaps: {

@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { createEngineMonitor, detectEngines, whisperPython, type DetectDeps } from "../src/engines/detect.js";
+import { createEngineMonitor, detectEngines, type DetectDeps } from "../src/engines/detect.js";
 import type { RunOptions, RunResult } from "../src/proc/run.js";
 
 function result(partial: Partial<RunResult>): RunResult {
   return { exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false, aborted: false, truncated: false, ...partial };
 }
 
-const DATA = "/data";
-const PY = whisperPython(DATA, "darwin");
+const HOME = "/home/u";
+const AGY_CONFIG = `${HOME}/.gemini/config/config.json`;
+const CREDITS_OFF = JSON.stringify({ plugins: {}, userSettings: { useAiCredits: false, themeMode: "dark" } });
 
 interface Fake {
   env?: NodeJS.ProcessEnv;
@@ -15,8 +16,8 @@ interface Fake {
   auth?: RunResult | Error;
   agy?: RunResult;
   agyLogin?: RunResult;
-  whisperInstalled?: boolean;
-  whisper?: RunResult;
+  /** Antigravity's config.json text, or an Error when it can't be read. */
+  agyConfig?: string | Error;
   calls?: string[];
 }
 
@@ -25,10 +26,14 @@ function deps(f: Fake = {}): DetectDeps {
   return {
     env: f.env ?? {},
     platform: "darwin",
-    dataDir: DATA,
+    homeDir: HOME,
     now: () => new Date("2026-12-21T00:00:00Z"),
     findExecutable: (name) => Promise.resolve(found[name] ?? null),
-    fileExists: (file) => Promise.resolve(file === PY && (f.whisperInstalled ?? true)),
+    readTextFile: (file) => {
+      const text = f.agyConfig ?? CREDITS_OFF;
+      if (file !== AGY_CONFIG || text instanceof Error) return Promise.reject(text instanceof Error ? text : new Error("ENOENT"));
+      return Promise.resolve(text);
+    },
     run: (command: string, options: RunOptions) => {
       f.calls?.push(`${command} ${options.args.join(" ")}`);
       if (command === "/bin/claude") {
@@ -39,7 +44,6 @@ function deps(f: Fake = {}): DetectDeps {
       if (command === "/bin/agy") {
         return Promise.resolve(f.agy ?? result({ stdout: JSON.stringify({ status: "success", response: "OK", error: null }) }));
       }
-      if (command === PY) return Promise.resolve(f.whisper ?? result({ stdout: "1.2.1\n" }));
       return Promise.resolve(result({ stdout: `${command.split("/").pop() ?? ""} version 7.0\nmore` }));
     },
   };
@@ -50,15 +54,16 @@ const quick = { deep: false } as const;
 const deep = { deep: true } as const;
 
 describe("detectEngines", () => {
-  it("is ready with Claude, FFmpeg and Whisper, and Gemini off when agy is missing", async () => {
+  it("is ready with Claude and FFmpeg, and Gemini off when agy is missing", async () => {
     const r = await detectEngines(deps(), quick);
     expect(r.ready).toBe(true);
     expect(r.engines).toEqual({ "claude-cli": true, "antigravity-cli": false });
-    expect(r.transcription).toBe(true);
+    expect(r.transcription).toBe(false);
     expect(byId(r, "antigravity")?.status).toBe("warn");
     expect(byId(r, "antigravity")?.required).toBe(false);
     expect(byId(r, "ffmpeg")?.detail).toBe("ffmpeg version 7.0");
-    expect(byId(r, "whisper")?.detail).toContain("1.2.1");
+    expect(byId(r, "agy-credits")?.detail).toContain("not installed");
+    expect(r.checks.some((c) => c.id === ("whisper" as string))).toBe(false);
   });
 
   it("never echoes account details from claude auth status", async () => {
@@ -110,26 +115,6 @@ describe("detectEngines", () => {
     expect(byId(r, "ffmpeg")?.fix).toContain("brew install ffmpeg");
   });
 
-  describe("Whisper", () => {
-    it("warns, but stays ready, when the environment is missing", async () => {
-      const r = await detectEngines(deps({ whisperInstalled: false }), quick);
-      expect(byId(r, "whisper")?.status).toBe("warn");
-      expect(byId(r, "whisper")?.fix).toContain("uv venv --python 3.12");
-      expect(r.transcription).toBe(false);
-      expect(r.ready).toBe(true);
-    });
-
-    it("warns when faster-whisper is not importable", async () => {
-      const r = await detectEngines(deps({ whisper: result({ exitCode: 1, stderr: "ModuleNotFoundError" }) }), quick);
-      expect(byId(r, "whisper")?.status).toBe("warn");
-      expect(r.transcription).toBe(false);
-    });
-
-    it("uses Scripts\\python.exe on Windows", () => {
-      expect(whisperPython("C:\\app\\data", "win32")).toBe("C:\\app\\data\\whisper-env\\Scripts\\python.exe");
-    });
-  });
-
   describe("Antigravity", () => {
     const withAgy = (agy?: RunResult, calls?: string[]) =>
       deps({
@@ -160,7 +145,31 @@ describe("detectEngines", () => {
       const r = await detectEngines(withAgy(undefined, calls), deep);
       expect(calls).toContain("/bin/agy -p Reply with only the word OK. --output-format json --no-server");
       expect(byId(r, "antigravity")?.status).toBe("ok");
+      expect(byId(r, "agy-credits")?.status).toBe("ok");
       expect(r.engines["antigravity-cli"]).toBe(true);
+      expect(r.transcription).toBe(true);
+    });
+
+    const agyFound = { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: "/bin/agy" };
+
+    it("keeps Gemini off when paid AI credits are on, even after a good test prompt", async () => {
+      const r = await detectEngines(deps({ found: agyFound, agyConfig: JSON.stringify({ userSettings: { useAiCredits: true } }) }), deep);
+      expect(byId(r, "antigravity")?.status).toBe("ok");
+      expect(byId(r, "agy-credits")?.status).toBe("fail");
+      expect(byId(r, "agy-credits")?.fix).toContain("/config");
+      expect(r.engines["antigravity-cli"]).toBe(false);
+      expect(r.transcription).toBe(false);
+      expect(r.ready).toBe(true);
+    });
+
+    it.each([
+      ["the setting is missing", JSON.stringify({ userSettings: {} })],
+      ["the file is not JSON", "{oops"],
+      ["the file can't be read", new Error("EACCES")],
+    ])("keeps Gemini off when %s", async (_label, agyConfig) => {
+      const r = await detectEngines(deps({ found: agyFound, agyConfig }), deep);
+      expect(byId(r, "agy-credits")?.status).toBe("warn");
+      expect(r.engines["antigravity-cli"]).toBe(false);
     });
 
     it("explains the empty-output bug", async () => {
