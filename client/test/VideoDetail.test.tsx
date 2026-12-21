@@ -37,7 +37,7 @@ describe("VideoDetailModal", () => {
     expect(screen.getByText("A bowl of noodles")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy TikTok caption" })).toBeTruthy();
     expect(screen.getByText("Mon 18:00 after office")).toBeTruthy();
-    expect(screen.getByText("Ready, scheduled")).toBeTruthy();
+    expect(screen.getByText("Ready, set to schedule on the platform")).toBeTruthy();
   });
 
   it("counts live, blocks a 4001-character note and saves at 4000 (AC-13)", async () => {

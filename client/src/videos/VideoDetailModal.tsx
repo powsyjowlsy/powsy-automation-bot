@@ -7,7 +7,7 @@ import { Modal, useModalClose } from "../components/Modal";
 import { CheckIcon, FailIcon } from "../icons";
 import { formatBytes, formatDuration, formatManila } from "../lib/format";
 import { messageOf, useAppStore } from "../store/useAppStore";
-import { POST_STATUS_WORD, TRANSCRIPT_SOURCE_WORD, VIDEO_STATUS_WORD } from "./labels";
+import { POST_STATUS_WORD, TRANSCRIPT_SOURCE_WORD, VIDEO_STATUS_WORD, VISIBILITY_WORD } from "./labels";
 
 export const MAX_NOTE_CHARS = 4000;
 const count = new Intl.NumberFormat("en-PH");
@@ -187,7 +187,7 @@ function DetailBody({ detail, api, onDirtyChange, escapeArmed }: { readonly deta
                   <span>{p.localLabel ?? (p.scheduledAtUtc !== null ? formatManila(p.scheduledAtUtc) : "No time yet")}</span>
                   <span className="muted">
                     {POST_STATUS_WORD[p.status]}
-                    {p.visibility !== null && `, ${p.visibility}`}
+                    {p.visibility !== null && `, ${VISIBILITY_WORD[p.visibility]}`}
                   </span>
                 </li>
               ))}
