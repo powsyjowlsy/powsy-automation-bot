@@ -1,0 +1,348 @@
+import path from "node:path";
+import {
+  BLOCKED_API_KEY_VARS,
+  type EngineCheck,
+  type EngineCheckId,
+  type EngineReport,
+} from "@powsy/shared";
+import { z } from "zod";
+import { readEnv, type RunOptions, type RunResult } from "../proc/run.js";
+
+/**
+ * AI Engines preflight. Checks, without spending quota unless asked:
+ * - no API key variables are set (they would switch a CLI to paid API billing)
+ * - Claude Code is installed and signed in with a Claude subscription (required)
+ * - FFmpeg and ffprobe are installed (required)
+ * - Antigravity CLI (`agy`) works (optional, experimental; a "deep" run sends one test prompt)
+ * - faster-whisper is installed in the app's own Python environment (optional)
+ * Account details printed by the CLIs (emails, org names) are never copied into the report.
+ */
+
+export interface DetectDeps {
+  readonly env: NodeJS.ProcessEnv;
+  readonly platform: NodeJS.Platform;
+  /** The app's data folder; the Whisper environment lives inside it. */
+  readonly dataDir: string;
+  readonly findExecutable: (name: string) => Promise<string | null>;
+  readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
+  readonly fileExists: (file: string) => Promise<boolean>;
+  readonly now?: () => Date;
+}
+
+export interface DetectOptions {
+  /** Send one short test prompt to Antigravity CLI. Uses a little Google AI Pro quota. */
+  readonly deep: boolean;
+  /** Result of the last test prompt, reused by quick runs while agy is still installed. */
+  readonly previousAntigravity?: EngineCheck | null;
+}
+
+const CLAUDE_SETUP_URL = "https://code.claude.com/docs/en/setup";
+const AGY_ISSUE_URL = "https://github.com/google-antigravity/antigravity-cli/issues/76";
+const SMALL_OUTPUT = 64 * 1024;
+
+export const WHISPER_ENV_DIR = "whisper-env";
+
+export function whisperPython(dataDir: string, platform: NodeJS.Platform): string {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const env = p.join(dataDir, WHISPER_ENV_DIR);
+  return platform === "win32" ? p.join(env, "Scripts", "python.exe") : p.join(env, "bin", "python");
+}
+
+function check(
+  id: EngineCheckId,
+  label: string,
+  required: boolean,
+  status: EngineCheck["status"],
+  detail: string,
+  fix: string | null = null,
+): EngineCheck {
+  return { id, label, required, status, detail, fix };
+}
+
+/* ---------- API key variables ---------- */
+
+function apiKeyCheck(env: NodeJS.ProcessEnv): EngineCheck {
+  const label = "No API keys in the environment";
+  const set = BLOCKED_API_KEY_VARS.filter((name) => (readEnv(env, name) ?? "").trim().length > 0);
+  if (set.length === 0) {
+    return check("api-keys-env", label, true, "ok", "No API key variables are set, so AI work uses your subscriptions.");
+  }
+  return check(
+    "api-keys-env",
+    label,
+    true,
+    "fail",
+    `${set.join(" and ")} ${set.length === 1 ? "is" : "are"} set. A CLI that sees one bills API usage instead of your subscription.`,
+    `Remove ${set.join(" and ")} from your environment variables, then restart the app.`,
+  );
+}
+
+/* ---------- FFmpeg ---------- */
+
+function ffmpegFix(platform: NodeJS.Platform): string {
+  return platform === "darwin"
+    ? "Install FFmpeg with Homebrew (brew install ffmpeg), then restart the app."
+    : platform === "win32"
+      ? "Install FFmpeg (winget install Gyan.FFmpeg), then restart the app."
+      : "Install FFmpeg with your package manager, then restart the app.";
+}
+
+async function toolCheck(deps: DetectDeps, id: "ffmpeg" | "ffprobe"): Promise<EngineCheck> {
+  const label = id === "ffmpeg" ? "FFmpeg is installed" : "ffprobe is installed";
+  const fix = ffmpegFix(deps.platform);
+  const exe = await deps.findExecutable(id);
+  if (exe === null) return check(id, label, true, "fail", `${id} was not found on PATH.`, fix);
+  try {
+    const res = await deps.run(exe, { args: ["-version"], timeoutMs: 10_000, maxOutputBytes: SMALL_OUTPUT });
+    const firstLine = res.stdout.split(/\r?\n/, 1)[0]?.trim() ?? "";
+    return res.exitCode === 0 && firstLine.length > 0
+      ? check(id, label, true, "ok", firstLine.slice(0, 120))
+      : check(id, label, true, "fail", `${id} -version did not succeed.`, fix);
+  } catch {
+    return check(id, label, true, "fail", `${id} could not be started.`, fix);
+  }
+}
+
+/* ---------- Claude Code ---------- */
+
+/**
+ * `claude auth status` prints JSON with an `authMethod` of none, claude.ai,
+ * oauth_token, api_key, api_key_helper or third_party. Other fields are ignored.
+ */
+const AuthStatusSchema = z.object({ authMethod: z.string() });
+
+function parseJson<T>(schema: z.ZodType<T>, text: string): T | null {
+  try {
+    const parsed = schema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function claudeChecks(deps: DetectDeps): Promise<readonly [EngineCheck, EngineCheck]> {
+  const installedLabel = "Claude Code is installed";
+  const loginLabel = "Claude Code uses your Pro login";
+  const exe = await deps.findExecutable("claude");
+  if (exe === null) {
+    const fix =
+      deps.platform === "win32"
+        ? `Install Claude Code with the native Windows installer (${CLAUDE_SETUP_URL}). The npm .cmd shim is not supported.`
+        : `Install Claude Code with the native installer (${CLAUDE_SETUP_URL}).`;
+    return [
+      check("claude-installed", installedLabel, true, "fail", "claude was not found on PATH.", fix),
+      check("claude-login", loginLabel, true, "fail", "Skipped because Claude Code is not installed."),
+    ];
+  }
+
+  const installed = check("claude-installed", installedLabel, true, "ok", `Found at ${exe}`);
+  const signInFix = "Open a terminal, run claude, and sign in with your Claude Pro account. Then check again.";
+  const login = (status: EngineCheck["status"], detail: string, fix: string | null = null) =>
+    check("claude-login", loginLabel, true, status, detail, fix);
+
+  let res: RunResult;
+  try {
+    res = await deps.run(exe, { args: ["auth", "status"], timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
+  } catch {
+    return [installed, login("warn", "Could not run claude auth status.", signInFix)];
+  }
+  if (res.timedOut) return [installed, login("warn", "claude auth status timed out.")];
+
+  const authMethod = parseJson(AuthStatusSchema, res.stdout)?.authMethod ?? null;
+  if (authMethod === "claude.ai") return [installed, login("ok", "Signed in with a Claude subscription.")];
+  if (authMethod === "none" || (authMethod === null && res.exitCode === 1)) {
+    return [installed, login("fail", "Claude Code is not signed in.", signInFix)];
+  }
+  if (authMethod === null) {
+    return [installed, login("warn", "Could not read the login status from Claude Code.", "Update Claude Code, then check again.")];
+  }
+  return [
+    installed,
+    login(
+      "fail",
+      `Claude Code is signed in with "${authMethod}", which is not your Pro subscription.`,
+      "Run claude auth logout in a terminal, then sign in again with your Claude Pro account.",
+    ),
+  ];
+}
+
+/* ---------- Antigravity CLI (experimental) ---------- */
+
+/** Fields of `agy -p --output-format json` that the check reads. */
+const AgyResultSchema = z.object({
+  status: z.string().optional(),
+  response: z.string().nullable().optional(),
+  error: z.unknown().optional(),
+});
+
+interface AgyOutcome {
+  readonly check: EngineCheck;
+  /** True when this run sent a test prompt, so the result is worth keeping. */
+  readonly tested: boolean;
+}
+
+async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<AgyOutcome> {
+  const label = "Antigravity CLI (Gemini, experimental)";
+  const signInFix = "Run agy in a terminal once and sign in with your Google AI Pro account. Then press Check again.";
+  const result = (status: EngineCheck["status"], detail: string, fix: string | null = null): AgyOutcome => ({
+    check: check("antigravity", label, false, status, detail, fix),
+    tested: true,
+  });
+  const untested = (status: EngineCheck["status"], detail: string, fix: string | null = null): AgyOutcome => ({
+    check: check("antigravity", label, false, status, detail, fix),
+    tested: false,
+  });
+
+  const exe = await deps.findExecutable("agy");
+  if (exe === null) {
+    return untested(
+      "warn",
+      "agy was not found on PATH, so Gemini can't take work. Claude does all AI work.",
+      "Optional. Install Antigravity CLI from antigravity.google and sign in once.",
+    );
+  }
+  if (!opts.deep) {
+    return opts.previousAntigravity
+      ? { check: opts.previousAntigravity, tested: true }
+      : untested("warn", `Found at ${exe}. Not tested yet.`, "Press Check again to send one short test prompt.");
+  }
+
+  let res: RunResult;
+  try {
+    res = await deps.run(exe, {
+      args: ["-p", "Reply with only the word OK.", "--output-format", "json"],
+      timeoutMs: 90_000,
+      maxOutputBytes: 256 * 1024,
+      stdin: "",
+    });
+  } catch {
+    return result("warn", "agy could not be started.", signInFix);
+  }
+  if (res.timedOut) return result("warn", "The test prompt timed out after 90 seconds.", signInFix);
+  if (res.stdout.trim().length === 0) {
+    return result(
+      "warn",
+      `The test prompt returned no output. This is a known Antigravity CLI bug when it runs from another program (${AGY_ISSUE_URL}).`,
+      "Update Antigravity CLI, then press Check again. Claude does all AI work until it passes.",
+    );
+  }
+  const parsed = parseJson(AgyResultSchema, res.stdout);
+  const ok =
+    res.exitCode === 0 &&
+    parsed !== null &&
+    (parsed.error === undefined || parsed.error === null) &&
+    /\bok\b/i.test(parsed.response ?? "");
+  return ok
+    ? result("ok", "Signed in; a test prompt worked.")
+    : result("warn", "The test prompt did not succeed.", signInFix);
+}
+
+/* ---------- Local Whisper ---------- */
+
+async function whisperCheck(deps: DetectDeps): Promise<EngineCheck> {
+  const label = "Local Whisper (faster-whisper)";
+  const python = whisperPython(deps.dataDir, deps.platform);
+  const env = path.dirname(path.dirname(python));
+  const setup = `Optional. Run: uv venv --python 3.12 "${env}" and then: uv pip install --python "${python}" faster-whisper`;
+  const result = (status: EngineCheck["status"], detail: string, fix: string | null = null) =>
+    check("whisper", label, false, status, detail, fix);
+
+  if (!(await deps.fileExists(python))) {
+    return result("warn", "Not set up yet, so the SEO bot can't transcribe videos.", setup);
+  }
+  try {
+    const res = await deps.run(python, {
+      args: ["-c", "import faster_whisper; print(faster_whisper.__version__)"],
+      timeoutMs: 60_000,
+      maxOutputBytes: SMALL_OUTPUT,
+    });
+    const version = res.stdout.trim().split(/\r?\n/, 1)[0] ?? "";
+    if (res.exitCode === 0 && /^[\w.+-]{1,40}$/.test(version)) {
+      return result("ok", `faster-whisper ${version} is ready.`);
+    }
+    return result("warn", "The Whisper environment exists but faster-whisper is not installed in it.", setup);
+  } catch {
+    return result("warn", "The Whisper environment's Python could not be started.", setup);
+  }
+}
+
+/* ---------- Report ---------- */
+
+export interface DetectResult {
+  readonly report: EngineReport;
+  /** The Antigravity check, when it reflects a real test prompt (now or earlier). */
+  readonly antigravityTest: EngineCheck | null;
+}
+
+export async function detectEnginesDetailed(deps: DetectDeps, opts: DetectOptions): Promise<DetectResult> {
+  const now = deps.now ?? (() => new Date());
+  const [claude, ffmpeg, ffprobe, agy, whisper] = await Promise.all([
+    claudeChecks(deps),
+    toolCheck(deps, "ffmpeg"),
+    toolCheck(deps, "ffprobe"),
+    antigravityCheck(deps, opts),
+    whisperCheck(deps),
+  ]);
+  const antigravity = agy.check;
+  const apiKeys = apiKeyCheck(deps.env);
+  const checks = [apiKeys, ...claude, antigravity, ffmpeg, ffprobe, whisper];
+  const keysOk = apiKeys.status !== "fail";
+  const report: EngineReport = {
+    checkedAt: now().toISOString(),
+    ready: checks.every((c) => !c.required || c.status !== "fail"),
+    engines: {
+      "claude-cli": keysOk && claude.every((c) => c.status !== "fail"),
+      "antigravity-cli": keysOk && antigravity.status === "ok",
+    },
+    transcription: whisper.status === "ok",
+    checks,
+  };
+  return { report, antigravityTest: agy.tested ? antigravity : null };
+}
+
+export async function detectEngines(deps: DetectDeps, opts: DetectOptions): Promise<EngineReport> {
+  return (await detectEnginesDetailed(deps, opts)).report;
+}
+
+export interface EngineMonitor {
+  readonly latest: () => EngineReport | null;
+  readonly run: (opts: { deep: boolean }) => Promise<EngineReport>;
+}
+
+/**
+ * Runs checks one at a time. A caller who asks while a run is going gets that run's
+ * result, unless they asked for a deep run and the current one is quick; then a deep
+ * run is queued after it. Runs never overlap, so `latest` is always the newest.
+ */
+export function createEngineMonitor(
+  deps: DetectDeps,
+  onReport: (report: EngineReport) => void = () => undefined,
+): EngineMonitor {
+  let last: EngineReport | null = null;
+  let lastAgyTest: EngineCheck | null = null;
+  let inflight: { deep: boolean; promise: Promise<EngineReport> } | null = null;
+
+  const runOnce = async (deep: boolean): Promise<EngineReport> => {
+    const { report, antigravityTest } = await detectEnginesDetailed(deps, { deep, previousAntigravity: lastAgyTest });
+    // A missing agy clears the remembered test, so a reinstall is tested again.
+    lastAgyTest = antigravityTest;
+    last = report;
+    onReport(report);
+    return report;
+  };
+
+  return {
+    latest: () => last,
+    run: ({ deep }) => {
+      if (inflight !== null && (inflight.deep || !deep)) return inflight.promise;
+      const before = inflight?.promise.catch(() => undefined) ?? Promise.resolve(undefined);
+      const promise: Promise<EngineReport> = before
+        .then(() => runOnce(deep))
+        .finally(() => {
+          if (inflight?.promise === promise) inflight = null;
+        });
+      inflight = { deep, promise };
+      return promise;
+    },
+  };
+}

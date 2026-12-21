@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { logStatusReport } from "../src/checks/logReport.js";
 import { appendLog, recentLogs } from "../src/db/botLog.js";
 import { openDatabase, type Db } from "../src/db/database.js";
 import { MIGRATIONS, runMigrations } from "../src/db/migrations.js";
+import { logEngineReport } from "../src/engines/logReport.js";
+import { loadBotSettings, saveBotSettings } from "../src/settings/botSettings.js";
+import { DEFAULT_RVS, DEFAULT_SCHEDULER } from "@powsy/shared";
 
 let db: Db;
 
@@ -18,9 +20,20 @@ describe("runMigrations", () => {
     expect(runMigrations(db)).toEqual(MIGRATIONS.map((m) => m.id));
     expect(runMigrations(db)).toEqual([]);
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((t) => String(t["name"]));
-    for (const t of ["videos", "video_facts", "edit_briefs", "edits", "seo_rules", "captions", "schedule_rules", "posts", "jobs", "bot_log"]) {
+    for (const t of ["videos", "video_facts", "edit_briefs", "edits", "seo_rules", "captions", "schedule_rules", "posts", "jobs", "bot_log", "bot_settings", "transcripts"]) {
       expect(tables).toContain(t);
     }
+  });
+
+  it("upgrades a phase 1 database without touching its rows", () => {
+    const first = MIGRATIONS[0];
+    if (first === undefined) throw new Error("no migrations");
+    expect(runMigrations(db, [first])).toEqual([1]);
+    appendLog(db, { bot: "system", level: "info", message: "from phase 1" });
+    expect(runMigrations(db)).toEqual(MIGRATIONS.slice(1).map((m) => m.id));
+    expect(recentLogs(db, 5).map((l) => l.message)).toEqual(["from phase 1"]);
+    const cols = db.prepare("SELECT name FROM pragma_table_info('videos')").all().map((c) => String(c["name"]));
+    expect(cols).toEqual(expect.arrayContaining(["audio_path", "batch_tag"]));
   });
 
   it("refuses a database newer than the app", () => {
@@ -69,19 +82,63 @@ describe("bot log", () => {
   });
 });
 
-describe("logStatusReport", () => {
+describe("logEngineReport", () => {
   it("logs problems and a summary for each check run", () => {
     runMigrations(db);
-    logStatusReport(db, {
-      checkedAt: "x",
+    const base = { checkedAt: "2026-12-21T00:00:00.000Z", engines: { "claude-cli": true, "antigravity-cli": false }, transcription: false };
+    logEngineReport(db, {
+      ...base,
       ready: false,
-      checks: [{ id: "ffmpeg", label: "FFmpeg is installed", status: "fail", detail: "missing", fix: null }],
+      checks: [
+        { id: "ffmpeg", label: "FFmpeg is installed", required: true, status: "fail", detail: "missing", fix: null },
+        { id: "whisper", label: "Local Whisper", required: false, status: "warn", detail: "not set up", fix: null },
+      ],
     });
-    logStatusReport(db, { checkedAt: "y", ready: true, checks: [] });
-    expect(recentLogs(db, 10).map((l) => l.message)).toEqual([
-      "System check passed. Claude jobs can run.",
-      "System check found problems. Claude jobs stay off until they are fixed.",
+    logEngineReport(db, { ...base, ready: true, checks: [] });
+    const logs = recentLogs(db, 10);
+    expect(logs.map((l) => l.message)).toEqual([
+      "Engine check passed. Bots can run.",
+      "Engine check found problems. Bots stay off until they are fixed.",
+      "Local Whisper: not set up",
       "FFmpeg is installed: missing",
     ]);
+    expect(logs.map((l) => l.level)).toEqual(["info", "warn", "warn", "error"]);
+  });
+});
+
+describe("bot settings", () => {
+  beforeEach(() => {
+    runMigrations(db);
+  });
+
+  it("returns defaults until something is saved", () => {
+    const s = loadBotSettings(db, "rvs");
+    expect(s).toMatchObject({ source: "default", savedWasInvalid: false, updatedAt: null });
+    expect(s.params).toEqual(DEFAULT_RVS);
+  });
+
+  it("saves valid settings and reads them back", () => {
+    const now = new Date("2026-12-21T01:00:00Z");
+    const res = saveBotSettings(db, "rvs", { ...DEFAULT_RVS, strictness: "blocking" }, now);
+    expect(res.ok).toBe(true);
+    const s = loadBotSettings(db, "rvs");
+    expect(s.source).toBe("saved");
+    expect(s.params.strictness).toBe("blocking");
+    expect(s.updatedAt).toBe(now.toISOString());
+  });
+
+  it("rejects invalid settings with field paths and writes nothing", () => {
+    const res = saveBotSettings(db, "scheduler", { ...DEFAULT_SCHEDULER, maxPostsPerDay: 0, timezone: "Nowhere/City" });
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.issues.map((i) => i.path).sort()).toEqual(["maxPostsPerDay", "timezone"]);
+    expect(loadBotSettings(db, "scheduler").source).toBe("default");
+  });
+
+  it("falls back to defaults, without deleting the row, when saved settings no longer validate", () => {
+    db.prepare("INSERT INTO bot_settings (bot_id, params_json, updated_at) VALUES (?, ?, ?)").run("rvs", '{"enabled":"yes"}', "t");
+    const s = loadBotSettings(db, "rvs");
+    expect(s).toMatchObject({ source: "default", savedWasInvalid: true });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM bot_settings").get()).toEqual({ n: 1 });
   });
 });

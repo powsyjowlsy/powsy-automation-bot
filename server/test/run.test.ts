@@ -9,6 +9,11 @@ describe("childEnv", () => {
     const out = childEnv({ ANTHROPIC_API_KEY: "a", anthropic_api_key: "b", Anthropic_Api_Key: "c", PATH: "/bin", HOME: "/h" });
     expect(out).toEqual({ PATH: "/bin", HOME: "/h" });
   });
+
+  it("also drops Gemini and Google API keys", () => {
+    const out = childEnv({ GEMINI_API_KEY: "g", google_api_key: "k", GOOGLE_APPLICATION_CREDENTIALS_HINT: "kept", PATH: "/bin" });
+    expect(out).toEqual({ GOOGLE_APPLICATION_CREDENTIALS_HINT: "kept", PATH: "/bin" });
+  });
 });
 
 describe("readEnv", () => {

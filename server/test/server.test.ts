@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { StatusReport } from "../src/checks/startup.js";
+import { DEFAULT_RVS, type EngineReport } from "@powsy/shared";
 import { openDatabase, type Db } from "../src/db/database.js";
 import { runMigrations } from "../src/db/migrations.js";
 import { TOKEN_HEADER } from "../src/security/localGuard.js";
@@ -10,25 +10,31 @@ const PORT = 4317;
 const HOST = `127.0.0.1:${PORT}`;
 const TOKEN = "test-token-123";
 
-const report: StatusReport = { checkedAt: "2026-12-21T00:00:00.000Z", ready: true, checks: [] };
+const report: EngineReport = {
+  checkedAt: "2026-12-21T00:00:00.000Z",
+  ready: true,
+  engines: { "claude-cli": true, "antigravity-cli": false },
+  transcription: false,
+  checks: [],
+};
 
 let db: Db;
 let app: FastifyInstance;
-let runs = 0;
+let runs: boolean[] = [];
 
 beforeEach(async () => {
   db = openDatabase(":memory:");
   runMigrations(db);
-  runs = 0;
+  runs = [];
   app = await buildServer({
     port: PORT,
     db,
     token: TOKEN,
-    webDistDir: null,
-    checks: {
+    clientDistDir: null,
+    engines: {
       latest: () => report,
-      run: () => {
-        runs += 1;
+      run: ({ deep }) => {
+        runs.push(deep);
         return Promise.resolve(report);
       },
     },
@@ -44,12 +50,12 @@ afterEach(async () => {
 
 describe("local guard", () => {
   it("rejects a foreign Host header (DNS rebinding)", async () => {
-    const res = await app.inject({ method: "GET", url: "/api/status", headers: { host: `evil.example:${PORT}` } });
+    const res = await app.inject({ method: "GET", url: "/api/engines", headers: { host: `evil.example:${PORT}` } });
     expect(res.statusCode).toBe(421);
   });
 
   it("serves status on the loopback host with security headers", async () => {
-    const res = await app.inject({ method: "GET", url: "/api/status", headers: { host: HOST } });
+    const res = await app.inject({ method: "GET", url: "/api/engines", headers: { host: HOST } });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual(report);
     expect(res.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
@@ -57,10 +63,12 @@ describe("local guard", () => {
     expect(res.headers["access-control-allow-origin"]).toBeUndefined();
   });
 
-  it("re-runs checks only on refresh=1 and rejects other values", async () => {
-    await app.inject({ method: "GET", url: "/api/status?refresh=1", headers: { host: HOST } });
-    expect(runs).toBe(1);
-    const bad = await app.inject({ method: "GET", url: "/api/status?refresh=yes", headers: { host: HOST } });
+  it("re-runs checks only on refresh=1 or deep=1 and rejects other values", async () => {
+    await app.inject({ method: "GET", url: "/api/engines", headers: { host: HOST } });
+    await app.inject({ method: "GET", url: "/api/engines?refresh=1", headers: { host: HOST } });
+    await app.inject({ method: "GET", url: "/api/engines?deep=1", headers: { host: HOST } });
+    expect(runs).toEqual([false, true]);
+    const bad = await app.inject({ method: "GET", url: "/api/engines?refresh=yes", headers: { host: HOST } });
     expect(bad.statusCode).toBe(400);
   });
 
@@ -99,5 +107,57 @@ describe("local guard", () => {
     expect(bad.statusCode).toBe(400);
     const ok = await app.inject({ method: "GET", url: "/api/log?limit=5", headers: { host: HOST } });
     expect(ok.json()).toEqual({ entries: [] });
+  });
+});
+
+describe("bot settings API", () => {
+  const write = { host: HOST, origin: `http://${HOST}`, [TOKEN_HEADER]: TOKEN, "content-type": "application/json" };
+
+  it("lists the 7 bots", async () => {
+    const res = await app.inject({ method: "GET", url: "/api/bots", headers: { host: HOST } });
+    const body = res.json<{ bots: { id: string; source: string }[] }>();
+    expect(body.bots.map((b) => b.id)).toEqual(["loader", "editor", "rvs", "seo", "scheduler", "manager", "posting"]);
+    expect(body.bots.every((b) => b.source === "default")).toBe(true);
+  });
+
+  it("returns 404 for an unknown bot", async () => {
+    const res = await app.inject({ method: "GET", url: "/api/bots/frames/settings", headers: { host: HOST } });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it("saves valid settings, logs it, and returns field errors for bad ones", async () => {
+    const ok = await app.inject({
+      method: "PUT",
+      url: "/api/bots/rvs/settings",
+      headers: write,
+      payload: JSON.stringify({ ...DEFAULT_RVS, maxRevisionLoops: 1 }),
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ source: "saved", params: { maxRevisionLoops: 1 } });
+
+    const bad = await app.inject({
+      method: "PUT",
+      url: "/api/bots/rvs/settings",
+      headers: write,
+      payload: JSON.stringify({ ...DEFAULT_RVS, maxRevisionLoops: 9 }),
+    });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json()).toMatchObject({ issues: [{ path: "maxRevisionLoops" }] });
+
+    const read = await app.inject({ method: "GET", url: "/api/bots/rvs/settings", headers: { host: HOST } });
+    expect(read.json()).toMatchObject({ params: { maxRevisionLoops: 1 } });
+
+    const log = await app.inject({ method: "GET", url: "/api/log?limit=5", headers: { host: HOST } });
+    expect(log.json()).toMatchObject({ entries: [{ bot: "rvs", message: "RVS Revise settings saved." }] });
+  });
+
+  it("needs the session token to save", async () => {
+    const res = await app.inject({
+      method: "PUT",
+      url: "/api/bots/rvs/settings",
+      headers: { ...write, [TOKEN_HEADER]: "nope" },
+      payload: JSON.stringify(DEFAULT_RVS),
+    });
+    expect(res.statusCode).toBe(403);
   });
 });
