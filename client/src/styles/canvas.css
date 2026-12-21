@@ -13,10 +13,16 @@
 }
 
 .canvas .react-flow__attribution {
+  padding: 0;
   font-size: var(--text-micro);
 }
 
+/* The credit link stays, sized to the 44px touch floor. */
 .canvas .react-flow__attribution a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--space-2);
   color: var(--text-muted);
 }
 
@@ -119,3 +125,4 @@
     transform: rotate(360deg);
   }
 }
+

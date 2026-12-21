@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { deriveBotStates } from "../src/lib/botStates";
 
 const BATCH_AT = "2026-12-21T10:00:00.000Z";
-const batch = { createdAt: BATCH_AT } as Pick<Batch, "createdAt">;
+const batch: Pick<Batch, "createdAt" | "state"> = { createdAt: BATCH_AT, state: "running" };
 
 function ev(id: number, bot: PipelineEvent["bot"], kind: PipelineEvent["kind"], at = "2026-12-21T10:00:05.000Z"): PipelineEvent {
   return { id, at, bot, kind, level: "info", message: "m", videoId: null };
@@ -41,5 +41,16 @@ describe("deriveBotStates", () => {
   it("skips system lines", () => {
     const s = deriveBotStates([ev(1, "system", "failed")], batch);
     expect(Object.values(s).every((v) => v === "idle")).toBe(true);
+  });
+
+  it("shows nobody working once the batch is not running", () => {
+    // The server streams kindless info lines (for example "settings saved") as progress, and the
+    // phase-5 bots log one progress line and nothing after it. Neither means work is going on.
+    for (const state of ["done", "failed", "waiting"] as const) {
+      const s = deriveBotStates([ev(1, "editor", "progress"), ev(2, "seo", "done"), ev(3, "scheduler", "failed")], { createdAt: BATCH_AT, state });
+      expect(s.editor).toBe("idle");
+      expect(s.seo).toBe("done");
+      expect(s.scheduler).toBe("error");
+    }
   });
 });
