@@ -2,7 +2,7 @@ import type { PipelineEvent } from "@powsy/shared";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { clampBubble } from "../src/office/OfficeBubbles";
+import { clampBubble, separateBubble } from "../src/office/OfficeBubbles";
 import { OfficeView } from "../src/office/OfficeView";
 import { appStore } from "../src/store/useAppStore";
 import { makeBatch } from "./batchFixtures";
@@ -44,6 +44,31 @@ describe("clampBubble", () => {
 
   it("starts at the margin in a stage narrower than the bubble", () => {
     expect(clampBubble({ x: 40, y: 100 }, size, { width: 80, height: 50 })).toMatchObject({ x: 4, tail: 36 });
+  });
+});
+
+describe("separateBubble", () => {
+  const stage = { width: 480, height: 300 };
+  const box = (x: number, y: number) => ({ x, y, width: 100, height: 30 });
+
+  it("leaves a bubble alone when it covers nothing", () => {
+    expect(separateBubble(box(100, 100), [box(250, 100)], stage)).toBe(100);
+  });
+
+  it("moves a bubble above the one it would cover", () => {
+    expect(separateBubble(box(100, 100), [box(150, 110)], stage)).toBe(72);
+  });
+
+  it("keeps moving up past a second bubble in the way", () => {
+    expect(separateBubble(box(100, 100), [box(150, 110), box(60, 60)], stage)).toBe(22);
+  });
+
+  it("goes below when there is no room above", () => {
+    expect(separateBubble(box(100, 10), [box(150, 20)], stage)).toBe(58);
+  });
+
+  it("stays where it was when there is no room at all", () => {
+    expect(separateBubble(box(100, 10), [box(150, 12)], { width: 480, height: 50 })).toBe(10);
   });
 });
 

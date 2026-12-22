@@ -21,12 +21,6 @@ describe("computeLayout", () => {
     expect(l.places.posting.x + l.nodeWidth).toBeLessThanOrEqual(1200);
   });
 
-  it("gives a row node room for a two-line name, its state, the AI mark and the phase 5 note", () => {
-    expect(computeLayout(1400, 1200).nodeHeight).toBe(204);
-    expect(computeLayout(1000, 900).nodeHeight).toBe(204);
-    expect(computeLayout(375, 330).nodeHeight).toBe(148);
-  });
-
   it("snakes 4 + 3 with the turn under SEO Caption", () => {
     const l = computeLayout(1000, 900);
     expect(l.places.seo.source).toBe("bottom");

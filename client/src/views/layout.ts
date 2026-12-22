@@ -29,7 +29,7 @@ export function layoutModeFor(viewportWidth: number): LayoutMode {
   return "column";
 }
 
-const NODE_HEIGHT: Record<LayoutMode, number> = { row: 204, "two-rows": 204, column: 148 };
+const NODE_HEIGHT: Record<LayoutMode, number> = { row: 188, "two-rows": 188, column: 148 };
 const GAP_X: Record<LayoutMode, number> = { row: 24, "two-rows": 32, column: 0 };
 const GAP_Y: Record<LayoutMode, number> = { row: 0, "two-rows": 56, column: 32 };
 const MIN_NODE_WIDTH = 120;

@@ -8,7 +8,7 @@ import { createRenderer, type Renderer } from "./draw/scene";
 import { createSim, stepSim } from "./director";
 import { SCENE_HEIGHT, SCENE_WIDTH, sceneOffset, sceneScale, screenToCss, type Point } from "./geometry";
 import { botPosition } from "./movement";
-import { clampBubble, type ShownBubble } from "./OfficeBubbles";
+import { clampBubble, separateBubble, type ShownBubble } from "./OfficeBubbles";
 import { usePalette } from "./palette";
 import type { OfficeSim, SimInput } from "./types";
 import { useFrameLoop } from "./useFrameLoop";
@@ -57,17 +57,25 @@ function placeOverlays(stage: HTMLElement, sim: OfficeSim, width: number, tMs: n
       button.style.transform = `translate(${point.x}px, ${point.y}px)`;
       button.style.setProperty("--depth", String(order.indexOf(id) + 1));
     }
-    const bubble = stage.querySelector<HTMLElement>(`.office-bubble[data-bot="${id}"]`);
-    if (bubble !== null) {
-      let size = bubbleSizes.get(bubble);
-      if (size === undefined) {
-        size = { width: bubble.offsetWidth, height: bubble.offsetHeight };
-        bubbleSizes.set(bubble, size);
-      }
-      const at = clampBubble({ x: point.x, y: point.y - CUBE_TOP * scale - BUBBLE_GAP }, size, box);
-      bubble.style.transform = `translate(${at.x}px, ${at.y}px)`;
-      bubble.style.setProperty("--tail-x", `${at.tail}px`);
+  }
+
+  // Bubbles about work are placed first, so it is the chat that moves out of the way.
+  const els = [...stage.querySelectorAll<HTMLElement>(".office-bubble")];
+  const chatLast = [...els.filter((el) => el.dataset["kind"] !== "say"), ...els.filter((el) => el.dataset["kind"] === "say")];
+  const placed: { x: number; y: number; width: number; height: number }[] = [];
+  for (const bubble of chatLast) {
+    const point = points.get(bubble.dataset["bot"] as BotId);
+    if (point === undefined) continue;
+    let size = bubbleSizes.get(bubble);
+    if (size === undefined) {
+      size = { width: bubble.offsetWidth, height: bubble.offsetHeight };
+      bubbleSizes.set(bubble, size);
     }
+    const at = clampBubble({ x: point.x, y: point.y - CUBE_TOP * scale - BUBBLE_GAP }, size, box);
+    const y = separateBubble({ x: at.x, y: at.y, ...size }, placed, box);
+    placed.push({ x: at.x, y, ...size });
+    bubble.style.transform = `translate(${at.x}px, ${y}px)`;
+    bubble.style.setProperty("--tail-x", `${at.tail}px`);
   }
 }
 
