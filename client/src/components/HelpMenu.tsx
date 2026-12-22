@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { HelpIcon } from "../icons";
+import { useWideHeaderChange } from "../lib/wideHeader";
 import { useAppStore } from "../store/useAppStore";
 
 const ITEMS = [
@@ -17,6 +18,11 @@ export function HelpMenu(): ReactElement {
   const trigger = useRef<HTMLButtonElement>(null);
   const items = useRef<(HTMLButtonElement | null)[]>([]);
   const open = active !== null;
+  useWideHeaderChange(
+    useCallback(() => {
+      setActive(null);
+    }, []),
+  );
 
   useEffect(() => {
     if (active !== null) items.current[active]?.focus();
@@ -83,7 +89,8 @@ export function HelpMenu(): ReactElement {
         <HelpIcon className="icon" />
         <span>Help</span>
       </button>
-      <div id={menuId} role="menu" aria-label="Help" className="header-menu-panel help-menu-panel" hidden={!open}>
+      {/* Focusable, so a click between the items keeps the keyboard in the menu. */}
+      <div id={menuId} role="menu" tabIndex={-1} aria-label="Help" className="header-menu-panel help-menu-panel" hidden={!open}>
         {ITEMS.map(({ kind, label }, i) => (
           <button
             key={kind}

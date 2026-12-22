@@ -14,17 +14,18 @@ interface Options {
   readonly target?: EventTarget;
   readonly x?: number;
   readonly y?: number;
+  readonly relatedTarget?: EventTarget | null;
 }
 
 /* jsdom has no DataTransfer or DragEvent, so a plain event carries the parts the app reads. */
 function drag(type: string, options: Options = {}): Event {
-  const { types = ["Files"], files = [video], target = document.body, x = 200, y = 200 } = options;
+  const { types = ["Files"], files = [video], target = document.body, x = 200, y = 200, relatedTarget = null } = options;
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperties(event, {
     dataTransfer: { value: { types, files, dropEffect: "none" } },
     clientX: { value: x },
     clientY: { value: y },
-    relatedTarget: { value: null },
+    relatedTarget: { value: relatedTarget },
   });
   act(() => {
     target.dispatchEvent(event);
@@ -68,6 +69,16 @@ describe("DropOverlay", () => {
     expect(screen.getByRole("status").textContent).toBe(BANNER);
     expect(screen.getAllByText(BANNER)).toHaveLength(1);
     expect(dragActive()).toBe(true);
+  });
+
+  it("stays while the drag moves on to another element at the window's edge", () => {
+    render(<DropOverlay />);
+    drag("dragenter");
+    drag("dragenter");
+    drag("dragleave", { x: 0, y: 0, relatedTarget: document.body });
+    expect(shown()).toBe(true);
+    drag("dragleave", { x: 0, y: 0 });
+    expect(shown()).toBe(false);
   });
 
   it("shows on dragover too, and allows the drop", () => {

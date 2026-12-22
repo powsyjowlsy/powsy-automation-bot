@@ -26,6 +26,11 @@ function say(talk: Talk, botId: BotId, text: string, nowMs: number): void {
   talk.bots = talk.bots.map((b) => (b.id === botId ? { ...b, bubble, lastLine: text } : b));
 }
 
+/** What each bot said last, so nobody repeats a line that was only just heard. */
+function heard(talk: Talk): Set<string | null> {
+  return new Set(talk.bots.map((b) => b.lastLine));
+}
+
 /** Idle, silent and with no line waiting. */
 function free(talk: Talk): OfficeBot[] {
   return talk.bots.filter((b) => behaviour(b) === "idle" && b.bubble === null && !talk.pending.some((p) => p.botId === b.id));
@@ -78,7 +83,8 @@ function solo(talk: Talk, nowMs: number, dice: Dice): void {
   if (nowMs < talk.nextSoloMs || sayCount(talk) >= MAX_SAY) return;
   const bot = dice.pick(free(talk));
   if (bot === undefined) return;
-  const line = dice.pick(SOLO_LINES.filter((l) => l !== bot.lastLine));
+  const recent = heard(talk);
+  const line = dice.pick(SOLO_LINES.filter((l) => !recent.has(l)));
   if (line === undefined) return;
   say(talk, bot.id, line, nowMs);
   talk.nextSoloMs = nowMs + dice.between(SOLO_GAP_MS.min, SOLO_GAP_MS.max);
@@ -92,7 +98,8 @@ function exchange(talk: Talk, nowMs: number, dice: Dice): void {
   const first = dice.pick(ready);
   const second = dice.pick(ready.filter((b) => b.id !== first?.id));
   if (first === undefined || second === undefined) return;
-  const lines = dice.pick(EXCHANGES.filter(([open, reply]) => open !== first.lastLine && reply !== second.lastLine));
+  const recent = heard(talk);
+  const lines = dice.pick(EXCHANGES.filter((pair) => !pair.some((l) => recent.has(l))));
   if (lines === undefined) return;
   say(talk, first.id, lines[0], nowMs);
   talk.pending.push({ botId: second.id, text: lines[1], atMs: nowMs + BUBBLE_MS });

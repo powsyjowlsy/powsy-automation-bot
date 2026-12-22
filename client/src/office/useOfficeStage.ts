@@ -8,12 +8,26 @@ import { createRenderer, type Renderer } from "./draw/scene";
 import { createSim, stepSim } from "./director";
 import { SCENE_HEIGHT, SCENE_WIDTH, sceneOffset, sceneScale, screenToCss, type Point } from "./geometry";
 import { botPosition } from "./movement";
-import { clampBubble, separateBubble, type ShownBubble } from "./OfficeBubbles";
+import { layoutBubbles, type ShownBubble } from "./OfficeBubbles";
 import { usePalette } from "./palette";
 import type { OfficeSim, SimInput } from "./types";
 import { useFrameLoop } from "./useFrameLoop";
 
 const SEED = Date.now();
+
+/** The office as it was last seen, so coming back from the Canvas carries on from there. */
+let left: OfficeSim | null = null;
+
+/** Starts afresh; for tests. */
+export function forgetOffice(): void {
+  left = null;
+}
+
+/** Carries on only when nothing changed meanwhile: a change starts afresh rather than being acted out late. */
+function openOffice(input: SimInput): OfficeSim {
+  const same = left !== null && left.batchKey === input.batchKey && left.bots.every((b) => b.state === input.states[b.id]);
+  return left !== null && same ? left : createSim(left?.rngState ?? SEED, input);
+}
 /** Scene pixels from the centre of a cube to its top. */
 const CUBE_TOP = 11;
 /** CSS pixels between the top of a cube and the bottom of its bubble. */
@@ -32,7 +46,8 @@ function stageWidth(available: number): number {
   return available >= SCENE_WIDTH ? SCENE_WIDTH * sceneScale(available) : available;
 }
 
-const bubbleSizes = new WeakMap<HTMLElement, { width: number; height: number }>();
+/** What is known about each bubble on the page: its size, and how far it was last moved aside. */
+const known = new WeakMap<HTMLElement, { size: { width: number; height: number }; shift: number }>();
 
 /** Moves the bubbles and bot buttons to where their bots are. */
 function placeOverlays(stage: HTMLElement, sim: OfficeSim, width: number, tMs: number, reducedMotion: boolean): void {
@@ -59,23 +74,24 @@ function placeOverlays(stage: HTMLElement, sim: OfficeSim, width: number, tMs: n
     }
   }
 
-  // Bubbles about work are placed first, so it is the chat that moves out of the way.
-  const els = [...stage.querySelectorAll<HTMLElement>(".office-bubble")];
-  const chatLast = [...els.filter((el) => el.dataset["kind"] !== "say"), ...els.filter((el) => el.dataset["kind"] === "say")];
-  const placed: { x: number; y: number; width: number; height: number }[] = [];
-  for (const bubble of chatLast) {
-    const point = points.get(bubble.dataset["bot"] as BotId);
-    if (point === undefined) continue;
-    let size = bubbleSizes.get(bubble);
-    if (size === undefined) {
-      size = { width: bubble.offsetWidth, height: bubble.offsetHeight };
-      bubbleSizes.set(bubble, size);
-    }
-    const at = clampBubble({ x: point.x, y: point.y - CUBE_TOP * scale - BUBBLE_GAP }, size, box);
-    const y = separateBubble({ x: at.x, y: at.y, ...size }, placed, box);
-    placed.push({ x: at.x, y, ...size });
-    bubble.style.transform = `translate(${at.x}px, ${y}px)`;
-    bubble.style.setProperty("--tail-x", `${at.tail}px`);
+  const requests = [];
+  for (const el of stage.querySelectorAll<HTMLElement>(".office-bubble")) {
+    const bot = sim.bots.find((b) => b.id === el.dataset["bot"]);
+    if (bot === undefined) continue;
+    const seen = known.get(el) ?? { size: { width: el.offsetWidth, height: el.offsetHeight }, shift: 0 };
+    // Held still while the bot bobs, so the words are easy to read and never flip between two places.
+    const point = screenToCss(botScreenPoint(bot, tMs, true), scale, offset);
+    requests.push({
+      el,
+      ...seen,
+      anchor: { x: point.x, y: point.y - CUBE_TOP * scale - BUBBLE_GAP },
+      untilMs: el.dataset["kind"] === "say" ? (bot.bubble?.untilMs ?? 0) : null,
+    });
+  }
+  for (const [{ el, size }, at] of layoutBubbles(requests, box)) {
+    known.set(el, { size, shift: at.shift });
+    el.style.transform = `translate(${at.x}px, ${at.y}px)`;
+    el.style.setProperty("--tail-x", `${at.tail}px`);
   }
 }
 
@@ -112,8 +128,9 @@ export function useOfficeStage({ wrapRef, stageRef, canvasRef }: Refs, input: St
       const stage = stageRef.current;
       if (canvas === null || stage === null || renderer.current === null || width.current <= 0) return;
       const now: SimInput = { ...latest.current, nowMs };
-      const next = stepSim(sim.current ?? createSim(SEED, now), now);
+      const next = stepSim(sim.current ?? openOffice(now), now);
       sim.current = next;
+      left = next;
       renderer.current.draw(next, nowMs, now.reducedMotion);
       placeOverlays(stage, next, width.current, nowMs, now.reducedMotion);
       frames.current += 1;

@@ -1,9 +1,11 @@
 import type { PipelineEvent } from "@powsy/shared";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { clampBubble, separateBubble } from "../src/office/OfficeBubbles";
+import { clampBubble, layoutBubbles, separateBubble, type BubbleRequest } from "../src/office/OfficeBubbles";
 import { OfficeView } from "../src/office/OfficeView";
+import { forgetOffice } from "../src/office/useOfficeStage";
 import { appStore } from "../src/store/useAppStore";
 import { makeBatch } from "./batchFixtures";
 import { FakeContext } from "./fakeCanvas";
@@ -19,6 +21,7 @@ const event = (id: number, bot: PipelineEvent["bot"], kind: PipelineEvent["kind"
 });
 
 beforeEach(() => {
+  forgetOffice();
   appStore.setState({ log: [], batch: null, logStatus: "live", dragActive: false, openModal: { kind: "none" } });
 });
 
@@ -72,6 +75,39 @@ describe("separateBubble", () => {
   });
 });
 
+describe("layoutBubbles", () => {
+  const stage = { width: 480, height: 300 };
+  const at = (x: number, y: number, untilMs: number | null, shift = 0): BubbleRequest => ({ anchor: { x, y }, size: { width: 100, height: 30 }, untilMs, shift });
+  const place = (bubbles: readonly BubbleRequest[]) => {
+    const placed = layoutBubbles(bubbles, stage);
+    return bubbles.map((b) => placed.get(b)?.y);
+  };
+
+  it("leaves the older line where it is when a new one starts, whatever the order on the page", () => {
+    expect(place([at(210, 145, 2000), at(200, 150, 1000)])).toEqual([82, 120]);
+  });
+
+  it("moves chat out of the way of a bubble about work", () => {
+    expect(place([at(200, 150, 1000), at(210, 145, null)])).toEqual([77, 115]);
+  });
+
+  it("keeps a moved line in place after the other one ends", () => {
+    const moved = at(210, 145, 2000);
+    const shift = layoutBubbles([moved, at(200, 150, 1000)], stage).get(moved)?.shift ?? 0;
+    expect(shift).toBe(-33);
+    expect(place([at(210, 145, 2000, shift)])).toEqual([82]);
+  });
+
+  it("drops an old move that no longer fits", () => {
+    expect(place([at(200, 50, 1000, -33)])).toEqual([20]);
+    expect(place([at(200, 150, 2000, -33), at(200, 110, null)])).toEqual([120, 80]);
+  });
+
+  it("puts a bubble about work back once the way is clear", () => {
+    expect(place([at(200, 150, null, -33)])).toEqual([120]);
+  });
+});
+
 describe("OfficeView without a 2D context", () => {
   beforeEach(() => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -112,9 +148,9 @@ describe("OfficeView drawing", () => {
   let requests = 0;
   let now = 0;
 
-  const refresh = (): void => {
+  const refresh = (ms = 16): void => {
     act(() => {
-      now += 16;
+      now += ms;
       const due = [...frames.values()];
       frames.clear();
       for (const run of due) run();
@@ -174,6 +210,56 @@ describe("OfficeView drawing", () => {
     expect(drawn(container)).toBe(first + 2);
     unmount();
     expect(frames.size).toBe(0);
+  });
+
+  it("runs one loop under StrictMode and stops it on unmount", () => {
+    const { container, unmount } = render(
+      <StrictMode>
+        <OfficeView />
+      </StrictMode>,
+    );
+    expect(frames.size).toBe(1);
+    const first = drawn(container);
+    refresh();
+    expect(drawn(container)).toBe(first + 1);
+    unmount();
+    expect(frames.size).toBe(0);
+  });
+
+  it("carries on where it was after a visit to the Canvas, unless something changed", () => {
+    const spots = (container: HTMLElement): string[] => ["loader", "editor", "rvs", "seo", "scheduler", "manager", "posting"].map((id) => place(container, id));
+    const home = render(<OfficeView />);
+    const start = spots(home.container);
+    // Long enough for bots to have wandered off.
+    for (let i = 0; i < 160; i += 1) refresh(100);
+    const before = spots(home.container);
+    expect(before).not.toEqual(start);
+    home.unmount();
+    const back = render(<OfficeView />);
+    expect(spots(back.container)).toEqual(before);
+    back.unmount();
+    act(() => {
+      appStore.setState({ batch: makeBatch(), log: [event(1, "seo", "done")] });
+    });
+    const changed = render(<OfficeView />);
+    expect(changed.container.querySelector('.office-bubble[data-bot="seo"]')).toBeNull();
+  });
+
+  it("holds a bubble still while its bot bobs", () => {
+    const { container } = render(<OfficeView />);
+    act(() => {
+      appStore.setState({ batch: makeBatch(), log: [event(1, "scheduler", "failed")] });
+    });
+    const seen = new Set<string>();
+    const bobs = new Set<string>();
+    for (let i = 0; i < 130; i += 1) {
+      refresh(100);
+      if (i < 90) continue;
+      seen.add(container.querySelector<HTMLElement>('.office-bubble[data-bot="scheduler"]')?.style.transform ?? "");
+      bobs.add(place(container, "scheduler"));
+    }
+    expect(bobs.size).toBeGreaterThan(1);
+    expect(seen.size).toBe(1);
   });
 
   it("brings a state change to the bubbles on the next frame", () => {

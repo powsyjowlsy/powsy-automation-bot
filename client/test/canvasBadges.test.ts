@@ -57,6 +57,14 @@ describe("canvasBadges", () => {
     expect(canvasBadges(at("seo"), [video("d", "failed")]).loader).toBe("0 loaded");
   });
 
+  it("claims no count while none of the batch's videos are listed", () => {
+    const badges = canvasBadges(at("finished", "done"), [video("other", "ready")]);
+    expect(badges.loader).toBeNull();
+    expect(badges.seo).toBeNull();
+    expect(badges.scheduler).toBe("Scheduled");
+    expect(canvasBadges({ ...at("seo"), videoIds: [] }, []).loader).toBe("0 loaded");
+  });
+
   it("reports videos needing review ahead of the captioned count", () => {
     expect(canvasBadges(at("scheduler"), videos).seo).toBe("1 need review");
     expect(canvasBadges(at("scheduler"), [...videos.slice(0, 4), video("e", "needs_review")]).seo).toBe("2 need review");

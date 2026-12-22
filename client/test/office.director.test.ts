@@ -166,8 +166,34 @@ describe("stepSim", () => {
     expect(left.progress).toBeCloseTo((2 * 16) / 1000, 5);
     r.play(15_000, { seo: "done" }, { batchKey: "a" });
     expect(bot(r.sim, "seo")).toMatchObject({ mode: "lounge", spot: left.spot, doneDot: true });
-    r.play(16, { seo: "done" }, { batchKey: "b" });
+    r.play(16, {}, { batchKey: "b" });
     expect(bot(r.sim, "seo").doneDot).toBe(false);
+  });
+
+  it("celebrates again when a whole new batch passed unseen", () => {
+    const r = run(7, { seo: "done" }, { batchKey: "a" });
+    r.play(16, { seo: "done" }, { batchKey: "b" });
+    expect(bot(r.sim, "seo")).toMatchObject({ doneDot: false, spot: null, doneAtMs: T0 + 16 });
+    r.play(40_000, { seo: "done" }, { batchKey: "b" });
+    expect(bot(r.sim, "seo")).toMatchObject({ mode: "lounge", doneDot: true });
+  });
+
+  it("carries on when the clock is set back", () => {
+    const r = run(7);
+    while (says(r.sim).length === 0) r.play(16);
+    const talking = says(r.sim)[0];
+    const back = 3_600_000;
+    r.sim = stepSim(r.sim, input(r.sim.nowMs - back));
+    expect(r.sim.nextSoloMs - r.sim.nowMs).toBeLessThanOrEqual(10_000);
+    const until = bot(r.sim, talking?.id ?? "loader").bubble?.untilMs ?? 0;
+    expect(until - r.sim.nowMs).toBeLessThanOrEqual(3200);
+    let lines = 0;
+    for (let i = 0; i < 1500; i += 1) {
+      const before = r.sim;
+      r.sim = stepSim(before, input(before.nowMs + 20));
+      lines += says(r.sim).filter((b) => bot(before, b.id).bubble !== b.bubble).length;
+    }
+    expect(lines).toBeGreaterThan(2);
   });
 
   it("finishes the trip to the desk before showing Done", () => {
@@ -264,6 +290,15 @@ describe("banter", () => {
     }
   });
 
+  it("never says a line that was only just heard", () => {
+    for (const seed of [1, 2, 3, 4]) {
+      const heard = run(seed, {}, {}, 80).play(600_000);
+      heard.forEach((h, i) => {
+        expect(h.text).not.toBe(heard[i - 1]?.text);
+      });
+    }
+  });
+
   it("answers an exchange when the first line ends, for 3.2 s each", () => {
     const heard = run(42).play(120_000);
     const firsts = heard.filter((h) => EXCHANGES.some(([open]) => open === h.text));
@@ -342,6 +377,18 @@ describe("file drag", () => {
     expect(r.sim.loaderReturnAtMs).toBeNull();
   });
 
+  it("calls a Loader resting after a finished batch, and sends it back with its dot", () => {
+    const done: States = { loader: "done" };
+    const batch = { batchKey: "a" };
+    const r = run(9, done, batch);
+    r.play(8000, done, { ...batch, dragActive: true });
+    expect(bot(r.sim, "loader")).toMatchObject({ mode: "desk", spot: null, doneDot: true, bubble: null });
+    r.play(5900, done, batch);
+    expect(bot(r.sim, "loader").spot).toBeNull();
+    r.play(12_000, done, batch);
+    expect(bot(r.sim, "loader")).toMatchObject({ mode: "lounge", doneDot: true });
+  });
+
   it("cancels the return on a new drag, and forgets it once the Loader has work", () => {
     const r = run(9);
     r.play(3000, {}, drag);
@@ -383,6 +430,12 @@ describe("new batch", () => {
     const known = run(7, {}, { batchKey: "b", batchCreatedMs: T0 });
     known.play(16, {}, { batchKey: "b", batchCreatedMs: T0 });
     expect(managerSays(known)).toBe(false);
+  });
+
+  it.each<BotState>(["done", "warning", "error"])("is not announced once the Manager is %s", (manager) => {
+    const r = run(7);
+    r.play(16, { manager }, { batchKey: "b", batchCreatedMs: T0 + 5 });
+    expect(managerSays(r)).toBe(false);
   });
 
   it("covers the Manager's state bubble, then gives it back", () => {

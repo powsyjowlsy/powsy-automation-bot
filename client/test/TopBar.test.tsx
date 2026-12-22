@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HandoffView } from "../src/batch/HandoffView";
 import { TopBar } from "../src/components/TopBar";
@@ -108,6 +108,26 @@ describe("TopBar", () => {
     fireEvent.click(handButton(menu()));
     expect(screen.getByRole("button", { name: "Open menu" })).toBeTruthy();
     expect(document.activeElement).toBe(heading());
+  });
+
+  it("closes the menu when focus moves on past it", () => {
+    render(
+      <>
+        <TopBar theme="light" onThemeChange={() => undefined} />
+        <button type="button">After</button>
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    const close = screen.getByRole("button", { name: "Close menu" });
+    act(() => {
+      close.focus();
+      document.querySelector<HTMLElement>(".header-menu > .header-menu-panel button")?.focus();
+    });
+    expect(screen.queryByRole("button", { name: "Close menu" })).not.toBeNull();
+    act(() => {
+      screen.getByRole("button", { name: "After" }).focus();
+    });
+    expect(screen.queryByRole("button", { name: "Close menu" })).toBeNull();
   });
 
   it("puts each copy in its width band", () => {

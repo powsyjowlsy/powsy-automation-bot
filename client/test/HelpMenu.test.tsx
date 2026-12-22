@@ -97,6 +97,36 @@ describe("HelpMenu", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "After" }));
   });
 
+  it("keeps the keyboard after a click between the items", async () => {
+    const user = setup();
+    await user.click(trigger());
+    await user.click(screen.getByRole("menu"));
+    expect(isOpen()).toBe(true);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(item("Setup guide"));
+    await user.click(screen.getByRole("menu"));
+    await user.keyboard("{Escape}");
+    expect(isOpen()).toBe(false);
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it("closes when the window crosses the width where it is hidden", async () => {
+    let crossed: () => void = () => undefined;
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener: (_: string, run: () => void) => {
+        crossed = run;
+      },
+      removeEventListener: () => undefined,
+    }));
+    const user = setup();
+    await user.click(trigger());
+    act(() => {
+      crossed();
+    });
+    expect(isOpen()).toBe(false);
+  });
+
   it("closes on a click outside, and on a second press of the button", async () => {
     const user = setup();
     await user.click(trigger());

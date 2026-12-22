@@ -16,8 +16,11 @@ export function canvasBadges(
   const inBatch = new Set(batch.videoIds);
   const own = videos.filter((v) => inBatch.has(v.id));
 
-  if (past("loader")) badges.loader = `${String(own.filter((v) => v.status !== "failed").length)} loaded`;
-  if (past("seo")) {
+  // With none of its videos listed (still loading, or the request failed) a count would say 0 wrongly.
+  const known = own.length > 0 || batch.videoIds.length === 0;
+
+  if (known && past("loader")) badges.loader = `${String(own.filter((v) => v.status !== "failed").length)} loaded`;
+  if (known && past("seo")) {
     const review = own.filter((v) => v.status === "needs_review").length;
     const captioned = own.filter((v) => v.status === "ready" || v.status === "posted").length;
     badges.seo = review > 0 ? `${String(review)} need review` : `${String(captioned)} captioned`;

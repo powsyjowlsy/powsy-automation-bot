@@ -30,7 +30,7 @@ function stateBubble(bot: OfficeBot): Bubble | null {
     case "error":
       return ERROR_BUBBLE;
     case "done":
-      return bot.mode === "desk" ? DONE_BUBBLE : null;
+      return bot.mode === "desk" && !bot.doneDot ? DONE_BUBBLE : null;
     case "idle":
       return null;
   }
@@ -84,12 +84,14 @@ export function createSim(seed: number, input: SimInput): OfficeSim {
   };
 }
 
-function changeState(bot: OfficeBot, state: BotState, nowMs: number): OfficeBot {
-  if (bot.state === state) return bot;
+function changeState(bot: OfficeBot, state: BotState, nowMs: number, newBatch: boolean): OfficeBot {
   const changed = { ...bot, state };
   const acts = behaviour(changed);
+  // A whole batch can pass while the tab is hidden: its bots are done again, not still.
+  const doneAgain = newBatch && acts === "done";
+  if (bot.state === state && !doneAgain) return bot;
   // Phase 5 bots always act idle: nothing else about them changes.
-  if (acts === behaviour(bot)) return changed;
+  if (acts === behaviour(bot) && !doneAgain) return changed;
   const reset = { ...changed, doneAtMs: acts === "done" ? nowMs : null, doneDot: false };
   // Work calls it to the desk; going idle is handled with the other idle bots.
   return acts === "idle" ? reset : { ...reset, spot: null, stayUntilMs: 0 };
@@ -105,12 +107,14 @@ function freeSpot(bot: OfficeBot, bots: readonly OfficeBot[], dice: Dice): strin
 function decide(bot: OfficeBot, bots: readonly OfficeBot[], input: SimInput, held: boolean, dice: Dice): OfficeBot {
   const goTo = (spot: string | null): OfficeBot => ({ ...bot, spot, stayUntilMs: 0 });
   const acts = behaviour(bot);
+  // The dot means it has been done for a while and is resting, so a file drag calls it too.
+  if (held && (acts === "idle" || (acts === "done" && bot.doneDot))) return bot.spot === null ? bot : goTo(null);
   if (acts === "done") {
-    const rested = bot.spot === null && bot.doneAtMs !== null && input.nowMs >= bot.doneAtMs + DONE_STAY_MS;
+    const waited = bot.doneDot || (bot.doneAtMs !== null && input.nowMs >= bot.doneAtMs + DONE_STAY_MS);
+    const rested = bot.spot === null && waited;
     return rested ? { ...goTo(freeSpot(bot, bots, dice)), doneDot: true } : bot;
   }
   if (acts !== "idle") return bot;
-  if (held) return bot.spot === null ? bot : goTo(null);
   if (bot.spot === null) return goTo(freeSpot(bot, bots, dice));
   const bored = !input.reducedMotion && bot.mode === "lounge" && bot.stayUntilMs > 0 && input.nowMs >= bot.stayUntilMs;
   return bored ? goTo(freeSpot(bot, bots, dice)) : bot;
@@ -127,15 +131,37 @@ function settle(bot: OfficeBot, input: SimInput, dice: Dice): OfficeBot {
 function loaderReturn(sim: OfficeSim, input: SimInput, loader: BotState): number | null {
   if (input.dragActive) return null;
   const due = sim.dragWasActive ? input.nowMs + LOADER_RETURN_MS : sim.loaderReturnAtMs;
-  return due === null || loader !== "idle" || input.nowMs >= due ? null : due;
+  const busy = loader !== "idle" && loader !== "done";
+  return due === null || busy || input.nowMs >= due ? null : due;
 }
 
-export function stepSim(sim: OfficeSim, input: SimInput): OfficeSim {
+/** Moves every stored time by `ms`, for when the computer's clock is set back. */
+function shiftTimes(sim: OfficeSim, ms: number): OfficeSim {
+  const at = (time: number | null): number | null => (time === null ? null : time + ms);
+  return {
+    ...sim,
+    bots: sim.bots.map((b) => ({
+      ...b,
+      stayUntilMs: b.stayUntilMs === 0 ? 0 : b.stayUntilMs + ms,
+      doneAtMs: at(b.doneAtMs),
+      bubble: b.bubble?.kind === "say" ? { ...b.bubble, untilMs: b.bubble.untilMs + ms } : b.bubble,
+    })),
+    nowMs: sim.nowMs + ms,
+    nextSoloMs: sim.nextSoloMs + ms,
+    nextPairMs: sim.nextPairMs + ms,
+    pending: sim.pending.map((p) => ({ ...p, atMs: p.atMs + ms })),
+    loadedAtMs: sim.loadedAtMs + ms,
+    loaderReturnAtMs: at(sim.loaderReturnAtMs),
+  };
+}
+
+export function stepSim(previous: OfficeSim, input: SimInput): OfficeSim {
+  const sim = input.nowMs < previous.nowMs ? shiftTimes(previous, input.nowMs - previous.nowMs) : previous;
   const dice = createDice(sim.rngState);
   const dtMs = Math.min(MAX_STEP_MS, Math.max(0, input.nowMs - sim.nowMs));
   const newKey = input.batchKey !== sim.batchKey;
   const talk: Talk = {
-    bots: sim.bots.map((b) => changeState(newKey ? { ...b, doneDot: false } : b, input.states[b.id], input.nowMs)),
+    bots: sim.bots.map((b) => changeState(newKey ? { ...b, doneDot: false } : b, input.states[b.id], input.nowMs, newKey)),
     pending: [...sim.pending],
     nextSoloMs: sim.nextSoloMs,
     nextPairMs: sim.nextPairMs,
@@ -155,8 +181,10 @@ export function stepSim(sim: OfficeSim, input: SimInput): OfficeSim {
   if (input.reducedMotion) {
     hush(talk);
   } else {
-    // Only a batch made after the page loaded is news.
-    if (newKey && input.batchKey !== null && input.batchCreatedMs !== null && input.batchCreatedMs >= sim.loadedAtMs) {
+    // Only a batch made after the page loaded is news, and only while it is still going.
+    const manager = input.states.manager;
+    const starting = manager === "idle" || manager === "working";
+    if (newKey && starting && input.batchKey !== null && input.batchCreatedMs !== null && input.batchCreatedMs >= sim.loadedAtMs) {
       announceBatch(talk, input.nowMs);
     }
     banter(talk, input.nowMs, dice);

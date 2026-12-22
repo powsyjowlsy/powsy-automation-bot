@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { CloseIcon, MenuIcon } from "../icons";
+import { useWideHeaderChange } from "../lib/wideHeader";
 import { useAppStore } from "../store/useAppStore";
 import type { Theme } from "../theme";
 import { AffiliateSwitch } from "./AffiliateSwitch";
@@ -15,6 +16,11 @@ export function HeaderMenu({ theme, onThemeChange }: { readonly theme: Theme; re
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const setOpenModal = useAppStore((s) => s.setOpenModal);
+  useWideHeaderChange(
+    useCallback(() => {
+      setOpen(false);
+    }, []),
+  );
 
   // Focus goes to the menu button, so a dialog opened from here returns to something visible.
   const leave = (): void => {
@@ -42,7 +48,14 @@ export function HeaderMenu({ theme, onThemeChange }: { readonly theme: Theme; re
   }, [open]);
 
   return (
-    <div className="header-menu" ref={root}>
+    <div
+      className="header-menu"
+      ref={root}
+      onBlur={(e) => {
+        // Tabbing on past the last item: the open panel would cover what has focus next.
+        if (e.relatedTarget !== null && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+      }}
+    >
       <button
         ref={trigger}
         type="button"

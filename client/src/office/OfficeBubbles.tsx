@@ -56,6 +56,43 @@ export function separateBubble(bubble: Box, placed: readonly Box[], stage: Size)
   return below + bubble.height <= stage.height - MARGIN ? below : bubble.y;
 }
 
+export interface PlacedBubble {
+  readonly x: number;
+  readonly y: number;
+  readonly tail: number;
+  /** How far down (or up, when negative) it was moved to get out of the way. */
+  readonly shift: number;
+}
+
+export interface BubbleRequest {
+  readonly anchor: Point;
+  readonly size: Size;
+  /** When a chat bubble ends; null for a bubble about work. */
+  readonly untilMs: number | null;
+  /** The shift it had last time, 0 for a new bubble. */
+  readonly shift: number;
+}
+
+/**
+ * Finds a place for every bubble. Bubbles about work come first, then the chat, oldest first, and
+ * a chat bubble keeps the shift it has while that works, so nobody's words move as others talk.
+ */
+export function layoutBubbles<T extends BubbleRequest>(bubbles: readonly T[], stage: Size): Map<T, PlacedBubble> {
+  const placed: Box[] = [];
+  const out = new Map<T, PlacedBubble>();
+  const order = [...bubbles].sort((a, b) => (a.untilMs ?? 0) - (b.untilMs ?? 0));
+  for (const bubble of order) {
+    const { x, y, tail } = clampBubble(bubble.anchor, bubble.size, stage);
+    const kept: Box = { ...bubble.size, x, y: y + bubble.shift };
+    const inside = kept.y >= MARGIN && kept.y + kept.height <= stage.height - MARGIN;
+    const stays = bubble.untilMs !== null && inside && !placed.some((other) => overlaps(kept, other));
+    const top = stays ? kept.y : separateBubble({ ...bubble.size, x, y }, placed, stage);
+    placed.push({ ...bubble.size, x, y: top });
+    out.set(bubble, { x, y: top, tail, shift: top - y });
+  }
+  return out;
+}
+
 const ICONS = {
   done: <CheckIcon className="icon icon-ok" />,
   warning: <WarnIcon className="icon icon-warn" />,
