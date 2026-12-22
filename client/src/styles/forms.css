@@ -50,6 +50,12 @@
   color: var(--fail);
 }
 
+.button-handoff {
+  background: var(--handoff);
+  border-color: var(--handoff);
+  color: var(--on-handoff);
+}
+
 .button-danger[data-armed="true"] {
   background: var(--fail);
   color: var(--surface);

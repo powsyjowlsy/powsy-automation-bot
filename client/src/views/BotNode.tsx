@@ -2,6 +2,7 @@ import { BOT_REGISTRY, type BotId, type BotState } from "@powsy/shared";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { memo, type ReactElement } from "react";
 import { CheckIcon, EngineIcon, FailIcon, IdleIcon, WarnIcon, WorkingIcon } from "../icons";
+import { PHASE_5_BOTS, STATE_WORD } from "../lib/botWords";
 
 export type BotNodeData = {
   readonly bot: BotId;
@@ -11,13 +12,7 @@ export type BotNodeData = {
 
 export type BotFlowNode = Node<BotNodeData, "bot">;
 
-export const STATE_WORD: Readonly<Record<BotState, string>> = {
-  idle: "Idle",
-  working: "Working",
-  done: "Done",
-  warning: "Warning",
-  error: "Error",
-};
+export { PHASE_5_BOTS, STATE_WORD };
 
 function StateIcon({ state }: { readonly state: BotState }): ReactElement {
   switch (state) {
@@ -33,9 +28,6 @@ function StateIcon({ state }: { readonly state: BotState }): ReactElement {
       return <IdleIcon className="icon" />;
   }
 }
-
-/** Bots that arrive in phase 5; until then they pass clips through. */
-export const PHASE_5_BOTS: ReadonlySet<BotId> = new Set<BotId>(["editor", "rvs"]);
 
 function BotNodeView({ data, sourcePosition = Position.Right, targetPosition = Position.Left }: NodeProps<BotFlowNode>): ReactElement {
   const bot = BOT_REGISTRY[data.bot];

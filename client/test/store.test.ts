@@ -124,3 +124,51 @@ describe("log", () => {
     expect(first).toHaveLength(1);
   });
 });
+
+describe("view, drop state and the new dialogs", () => {
+  it("opens on the office and keeps a chosen view without a window", () => {
+    const store = createAppStore(fakeApi({}));
+    expect(store.getState().view).toBe("office");
+    store.getState().setView("canvas");
+    expect(store.getState().view).toBe("canvas");
+  });
+
+  it("reads the saved view and saves a new one", () => {
+    const saved = new Map([["powsy.view", "canvas"]]);
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => saved.get(key) ?? null,
+        setItem: (key: string, value: string) => saved.set(key, value),
+      },
+    });
+    try {
+      const store = createAppStore(fakeApi({}));
+      expect(store.getState().view).toBe("canvas");
+      store.getState().setView("office");
+      expect(saved.get("powsy.view")).toBe("office");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("changes nothing when the drag flag is already set that way", () => {
+    const store = createAppStore(fakeApi({}));
+    const listener = vi.fn();
+    store.subscribe(listener);
+    expect(store.getState().dragActive).toBe(false);
+    store.getState().setDragActive(false);
+    expect(listener).not.toHaveBeenCalled();
+    store.getState().setDragActive(true);
+    store.getState().setDragActive(true);
+    expect(store.getState().dragActive).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the help and setup dialogs", () => {
+    const store = createAppStore(fakeApi({}));
+    store.getState().setOpenModal({ kind: "help" });
+    expect(store.getState().openModal).toEqual({ kind: "help" });
+    store.getState().setOpenModal({ kind: "setup" });
+    expect(store.getState().openModal).toEqual({ kind: "setup" });
+  });
+});
