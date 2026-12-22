@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactElement } from "react";
 import { BatchPanel } from "./batch/BatchPanel";
 import { BotLog } from "./components/BotLog";
+import { DropOverlay } from "./components/DropOverlay";
 import { EnginesModal } from "./components/EnginesModal";
 import { TopBar } from "./components/TopBar";
 import { OfficeView } from "./office/OfficeView";
@@ -50,6 +51,7 @@ export function App({ initialTheme }: { readonly initialTheme: Theme }): ReactEl
         </div>
         <BotLog />
       </main>
+      <DropOverlay />
       <ModalHost />
     </div>
   );

@@ -272,3 +272,54 @@
 .bot-avatar-right {
   fill: color-mix(in srgb, var(--bot), black 20%);
 }
+
+/* ---------- Window drop overlay ---------- */
+
+/* Above the sticky header and its menu. Dialogs sit in the top layer, so they stay above. */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  pointer-events: none;
+  animation: drop-overlay-in var(--dur-short) var(--ease-out);
+}
+
+.drop-banner {
+  animation: drop-banner-in var(--dur-short) var(--ease-out);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: 100%;
+  padding: var(--space-4) var(--space-6);
+  border-radius: var(--radius);
+  background: var(--drop-bg);
+  color: var(--on-drop);
+  box-shadow: var(--shadow-modal);
+  font-size: var(--text-h2);
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.drop-banner-icon {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+@keyframes drop-overlay-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes drop-banner-in {
+  from {
+    transform: scale(0.97);
+  }
+}

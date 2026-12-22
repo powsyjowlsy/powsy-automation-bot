@@ -56,18 +56,18 @@ function check(before: OfficeSim, after: OfficeSim, still: boolean): void {
 
 interface Run {
   sim: OfficeSim;
-  /** Steps every 16 ms for `ms`, returning each new say bubble seen. */
+  /** Steps every `step` ms for `ms`, returning each new say bubble seen. */
   play: (ms: number, states?: States, extra?: Partial<SimInput>) => { botId: BotId; text: string; atMs: number }[];
 }
 
-function run(seed = 7, states: States = {}, extra: Partial<SimInput> = {}): Run {
+function run(seed = 7, states: States = {}, extra: Partial<SimInput> = {}, step = STEP): Run {
   let now = T0;
   const out: Run = {
     sim: createSim(seed, input(now, states, extra)),
     play: (ms, next = {}, more = {}) => {
       const heard: { botId: BotId; text: string; atMs: number }[] = [];
       for (const end = now + ms; now < end; ) {
-        now = Math.min(end, now + STEP);
+        now = Math.min(end, now + step);
         const before = out.sim;
         const after = stepSim(before, input(now, next, more));
         check(before, after, more.reducedMotion === true);
@@ -255,7 +255,8 @@ describe("banter", () => {
   it("never gives a bot the same line twice in a row", () => {
     for (const seed of [1, 2, 3, 4, 5]) {
       const last = new Map<BotId, string>();
-      for (const line of run(seed).play(300_000)) {
+      // Coarser steps: only the lines matter here, and this covers 25 minutes.
+      for (const line of run(seed, {}, {}, 80).play(300_000)) {
         expect([...SOLO_LINES, ...exchangeLines]).toContain(line.text);
         expect(last.get(line.botId)).not.toBe(line.text);
         last.set(line.botId, line.text);

@@ -42,7 +42,9 @@ describe("HandoffView", () => {
     expect(markHanded).toHaveBeenCalledWith("b1");
     const result = await screen.findByRole("status");
     expect(result.textContent).toBe("Marked 2 posts as handed to Claude.");
-    expect(document.activeElement).toBe(result);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(result);
+    });
     expect(screen.queryByRole("button", { name: "Mark as handed" })).toBeNull();
   });
 
