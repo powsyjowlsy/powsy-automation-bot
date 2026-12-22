@@ -2,7 +2,10 @@ import "@xyflow/react/dist/style.css";
 import { BOT_IDS, type BotId } from "@powsy/shared";
 import { MarkerType, Position, ReactFlow, type Edge } from "@xyflow/react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { deriveBotStates } from "../lib/botStates";
+import { canvasBadges } from "../lib/canvasBadges";
+import { useReducedMotion } from "../lib/reducedMotion";
 import { useAppStore } from "../store/useAppStore";
 import { BotNode, type BotFlowNode } from "./BotNode";
 import { computeLayout, type Side } from "./layout";
@@ -47,12 +50,14 @@ function useSizes(): [React.RefObject<HTMLDivElement | null>, { viewport: number
 }
 
 export function CanvasView(): ReactElement {
-  const log = useAppStore((s) => s.log);
   const batch = useAppStore((s) => s.batch);
   const setOpenModal = useAppStore((s) => s.setOpenModal);
   const [ref, sizes] = useSizes();
 
-  const states = useMemo(() => deriveBotStates(log, batch), [log, batch]);
+  // Shallow comparison keeps these the same objects while log lines arrive, so the nodes are not rebuilt.
+  const states = useAppStore(useShallow((s) => deriveBotStates(s.log, s.batch)));
+  const badges = useAppStore(useShallow((s) => canvasBadges(s.batch, s.videos)));
+  const reducedMotion = useReducedMotion();
   const layout = useMemo(() => computeLayout(sizes.viewport, sizes.container), [sizes]);
 
   const onOpen = useCallback(
@@ -74,32 +79,36 @@ export function CanvasView(): ReactElement {
           height: layout.nodeHeight,
           sourcePosition: POSITION[place.source],
           targetPosition: POSITION[place.target],
-          data: { bot: id, state: states[id], onOpen },
+          data: { bot: id, state: states[id], badge: badges[id], onOpen },
           draggable: false,
           selectable: false,
           connectable: false,
           focusable: false,
         };
       }),
-    [layout, states, onOpen],
+    [layout, states, badges, onOpen],
   );
 
+  // The edge into the stage a running batch is on. The first bot has no edge into it.
+  const running = batch?.state === "running" ? batch.stage : null;
   const edges = useMemo<Edge[]>(
     () =>
       BOT_IDS.slice(1).map((id, i) => {
         const from = BOT_IDS[i] ?? "loader";
+        const active = id === running;
         return {
           id: `${from}-${id}`,
           source: from,
           target: id,
           type: "smoothstep",
-          ...(states[from] === "working" ? { className: "edge-active" } : {}),
-          markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18, color: "var(--edge)" },
+          animated: active && !reducedMotion,
+          ...(active && reducedMotion ? { className: "edge-active" } : {}),
+          markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18, color: active ? "var(--accent)" : "var(--edge)" },
           focusable: false,
           selectable: false,
         };
       }),
-    [states],
+    [running, reducedMotion],
   );
 
   return (

@@ -1,5 +1,6 @@
-import { BOT_IDS, BOT_REGISTRY, type Batch, type BotId, type BotState, type FindingSeverity } from "@powsy/shared";
+import { BOT_IDS, BOT_REGISTRY, type Batch, type BotId, type BotState } from "@powsy/shared";
 import type { LogStatus } from "../store/useAppStore";
+import { countFindings } from "./canvasBadges";
 
 export interface ManagerStatus {
   readonly level: "ok" | "warning" | "error";
@@ -16,10 +17,10 @@ export function managerStatus(states: Readonly<Record<BotId, BotState>>, batch: 
     return { level: "error", text: `${BOT_REGISTRY[first].name}${others} failed` };
   }
 
-  const count = (severity: FindingSeverity): number => batch?.audit?.findings.filter((f) => f.severity === severity).length ?? 0;
-  const blocking = count("blocking");
+  const audit = batch?.audit ?? null;
+  const blocking = countFindings(audit, "blocking");
   if (blocking > 0) return { level: "error", text: `Audit: ${String(blocking)} to fix` };
-  const warnings = count("warning");
+  const warnings = countFindings(audit, "warning");
   if (warnings > 0) return { level: "warning", text: `Audit: ${String(warnings)} ${warnings === 1 ? "warning" : "warnings"}` };
 
   return { level: "ok", text: "All ok" };
