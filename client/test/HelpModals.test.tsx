@@ -1,0 +1,99 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/App";
+import { HowToUseModal } from "../src/components/HowToUseModal";
+import { SetupGuideModal } from "../src/components/SetupGuideModal";
+import { appStore } from "../src/store/useAppStore";
+
+class SilentEventSource {
+  readonly readyState = 0;
+  onopen = null;
+  onerror = null;
+  addEventListener(): void {}
+  close(): void {}
+}
+
+const items = (): (string | null)[] => within(screen.getByRole("dialog")).getAllByRole("listitem").map((li) => li.textContent);
+
+describe("help modals", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    appStore.setState({ openModal: { kind: "none" }, view: "office", log: [], batch: null });
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    vi.stubGlobal("EventSource", SilentEventSource);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("How to use lists the steps and the closing note", () => {
+    render(<HowToUseModal onClosed={() => undefined} />);
+    expect(screen.getByRole("dialog", { name: "How to use" }).querySelector("ol")).not.toBeNull();
+    expect(items()).toEqual([
+      "Drop your videos anywhere on the page, or press Choose videos in the Videos card. MP4, MOV and WebM work by default.",
+      "Open a bot to change its settings: click it in the Office or the Canvas, or use its button in the bot list.",
+      "Press Run everything. The Loader checks each video, Gemini watches and listens to it, Claude writes the captions, the Scheduler picks the times, and the Bot Manager checks everything.",
+      "Watch the bots work in the Office or the Canvas, and follow each step in the Bot log.",
+      "When the batch is done and the audit passes, press Hand to Claude. Copy the prompt into Claude in Chrome; it uploads and schedules each post and asks you before any sign-in, payment or new terms.",
+      "After Claude has uploaded them, press Mark as handed so the posts aren't offered again.",
+    ]);
+    expect(screen.getByText("A video usually takes 2 AI calls on your subscriptions. The Bot Manager stops a batch at its AI call budget (40 by default).")).toBeTruthy();
+  });
+
+  it("Setup guide lists the steps, with commands as code", () => {
+    render(<SetupGuideModal onClosed={() => undefined} />);
+    expect(screen.getByText("Powsy uses your Claude Pro and Google AI Pro subscriptions through their own apps. It never uses paid API keys.")).toBeTruthy();
+    expect(items()).toEqual([
+      "Claude Code: install it, open a terminal, run claude and sign in with your Claude Pro account.",
+      "Antigravity CLI (optional, for Gemini): install it from antigravity.google, run agy login and sign in with your Google AI Pro account. Without it, Claude looks at still frames and can't hear speech.",
+      "Keep Antigravity's Use AI Credits setting off, so Gemini only uses your Google AI Pro quota. Powsy won't call Gemini while it is on.",
+      "FFmpeg: on Windows run winget install Gyan.FFmpeg; on a Mac run brew install ffmpeg. Then restart Powsy.",
+      "Don't set ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY. Powsy won't start a batch while one is set.",
+      "Claude in Chrome: install the extension and sign in, for Hand to Claude.",
+      "Open AI Engines and press Check again. Test Gemini sends one short prompt to check Gemini works.",
+    ]);
+    const code = [...document.querySelectorAll("code")];
+    expect(code.map((c) => c.textContent)).toEqual(["claude", "agy login", "winget install Gyan.FFmpeg", "brew install ffmpeg", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+    expect(code.every((c) => c.getAttribute("translate") === "no")).toBe(true);
+  });
+
+  it.each([false, true])("Open AI Engines swaps the modals (reduced motion: %s)", (reduced) => {
+    vi.stubGlobal("matchMedia", () => ({ matches: reduced, addEventListener: () => undefined, removeEventListener: () => undefined }));
+    vi.useFakeTimers();
+    const wait = (): void => {
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+    };
+    render(<App initialTheme="light" />);
+    const help = screen.getByRole("button", { name: "Help" });
+    fireEvent.click(help);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Setup guide" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open AI Engines" }));
+    wait();
+    expect(appStore.getState().openModal).toEqual({ kind: "engines" });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getByRole("dialog", { name: "AI Engines" }).hasAttribute("open")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Close AI Engines" }));
+    wait();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(help);
+  });
+
+  it("closing the Setup guide another way does not open AI Engines", () => {
+    vi.useFakeTimers();
+    render(<App initialTheme="light" />);
+    act(() => {
+      appStore.getState().setOpenModal({ kind: "setup" });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Close Setup guide" }));
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(appStore.getState().openModal).toEqual({ kind: "none" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

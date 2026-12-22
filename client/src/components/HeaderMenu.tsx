@@ -1,16 +1,32 @@
-import { useEffect, useId, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { CloseIcon, MenuIcon } from "../icons";
+import { useWideHeaderChange } from "../lib/wideHeader";
+import { useAppStore } from "../store/useAppStore";
 import type { Theme } from "../theme";
 import { AffiliateSwitch } from "./AffiliateSwitch";
 import { EngineStatusButton } from "./EngineStatusButton";
+import { HandToClaudeButton } from "./HandToClaudeButton";
 import { ThemeToggle } from "./ThemeToggle";
+import { ViewSwitch } from "./ViewSwitch";
 
-/** At 768px or less: one button that shows Engines, Affiliate mode and Theme. */
+/** Below 1180px: one button holding what the bar has no room for. */
 export function HeaderMenu({ theme, onThemeChange }: { readonly theme: Theme; readonly onThemeChange: (t: Theme) => void }): ReactElement {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const setOpenModal = useAppStore((s) => s.setOpenModal);
+  useWideHeaderChange(
+    useCallback(() => {
+      setOpen(false);
+    }, []),
+  );
+
+  // Focus goes to the menu button, so a dialog opened from here returns to something visible.
+  const leave = (): void => {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -32,7 +48,14 @@ export function HeaderMenu({ theme, onThemeChange }: { readonly theme: Theme; re
   }, [open]);
 
   return (
-    <div className="header-menu" ref={root}>
+    <div
+      className="header-menu"
+      ref={root}
+      onBlur={(e) => {
+        // Tabbing on past the last item: the open panel would cover what has focus next.
+        if (e.relatedTarget !== null && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+      }}
+    >
       <button
         ref={trigger}
         type="button"
@@ -47,13 +70,48 @@ export function HeaderMenu({ theme, onThemeChange }: { readonly theme: Theme; re
         {open ? <CloseIcon className="icon" /> : <MenuIcon className="icon" />}
       </button>
       <div id={panelId} className="header-menu-panel" hidden={!open}>
-        <EngineStatusButton
-          onOpen={() => {
-            setOpen(false);
-          }}
-        />
-        <AffiliateSwitch />
-        <ThemeToggle theme={theme} onChange={onThemeChange} withLabel />
+        {/* menu-narrow: 768px or less. menu-mid: everything below 1180px, so it covers that band too. */}
+        <div className="menu-narrow">
+          <ViewSwitch />
+        </div>
+        <div className="menu-mid">
+          <HandToClaudeButton onDone={leave} showReason />
+        </div>
+        <div className="menu-mid">
+          <EngineStatusButton onOpen={leave} />
+        </div>
+        <div className="menu-mid">
+          <AffiliateSwitch />
+        </div>
+        <div className="menu-mid">
+          <ThemeToggle theme={theme} onChange={onThemeChange} withLabel />
+        </div>
+        <div className="menu-mid">
+          <button
+            type="button"
+            className="button button-quiet"
+            aria-haspopup="dialog"
+            onClick={() => {
+              leave();
+              setOpenModal({ kind: "help" });
+            }}
+          >
+            How to use
+          </button>
+        </div>
+        <div className="menu-mid">
+          <button
+            type="button"
+            className="button button-quiet"
+            aria-haspopup="dialog"
+            onClick={() => {
+              leave();
+              setOpenModal({ kind: "setup" });
+            }}
+          >
+            Setup guide
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -4,12 +4,15 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { ApiError, api as defaultApi, type Api, type BotSummary, type EngineCheckMode, type StoredVideo } from "../api";
 import { mergeEvents } from "../lib/logBuffer";
 import { checkExtension } from "../lib/uploadErrors";
+import { browserStorage, loadView, saveView, type ViewName } from "../lib/viewPref";
 
 export type OpenModal =
   | { readonly kind: "none" }
   | { readonly kind: "engines" }
   | { readonly kind: "bot"; readonly id: BotId }
-  | { readonly kind: "video"; readonly id: string };
+  | { readonly kind: "video"; readonly id: string }
+  | { readonly kind: "help" }
+  | { readonly kind: "setup" };
 
 export type LogStatus = "connecting" | "live" | "reconnecting";
 
@@ -57,6 +60,12 @@ export interface AppState {
   readonly setAffiliateMode: (on: boolean) => Promise<void>;
   readonly refreshBots: () => Promise<void>;
   readonly refreshLoaderFormats: () => Promise<void>;
+  /** Which main view is showing. Saved between visits. */
+  readonly view: ViewName;
+  /** True while files are being dragged over the window. */
+  readonly dragActive: boolean;
+  readonly setView: (view: ViewName) => void;
+  readonly setDragActive: (on: boolean) => void;
   readonly refreshVideos: () => Promise<void>;
   readonly refreshBatch: () => Promise<void>;
   /** Run everything (no ids) or Run selected. */
@@ -143,6 +152,8 @@ export function createAppStore(api: Api): StoreApi<AppState> {
       logStatus: "connecting",
       uploads: [],
       openModal: { kind: "none" },
+      view: loadView(browserStorage()),
+      dragActive: false,
 
       loadAll: async () => {
         const s = get();
@@ -298,6 +309,15 @@ export function createAppStore(api: Api): StoreApi<AppState> {
 
       setOpenModal: (openModal) => {
         set({ openModal });
+      },
+
+      setView: (view) => {
+        set({ view });
+        saveView(browserStorage(), view);
+      },
+
+      setDragActive: (dragActive) => {
+        if (get().dragActive !== dragActive) set({ dragActive });
       },
     };
   });

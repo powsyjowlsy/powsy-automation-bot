@@ -1,23 +1,19 @@
 import { BOT_REGISTRY, type BotId, type BotState } from "@powsy/shared";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { memo, type ReactElement } from "react";
-import { CheckIcon, EngineIcon, FailIcon, IdleIcon, WarnIcon, WorkingIcon } from "../icons";
+import { BotAvatar, CheckIcon, EngineIcon, FailIcon, IdleIcon, WarnIcon, WorkingIcon } from "../icons";
+import { PHASE_5_BOTS, STATE_WORD } from "../lib/botWords";
 
 export type BotNodeData = {
   readonly bot: BotId;
   readonly state: BotState;
+  readonly badge: string | null;
   readonly onOpen: (bot: BotId) => void;
 };
 
 export type BotFlowNode = Node<BotNodeData, "bot">;
 
-export const STATE_WORD: Readonly<Record<BotState, string>> = {
-  idle: "Idle",
-  working: "Working",
-  done: "Done",
-  warning: "Warning",
-  error: "Error",
-};
+export { PHASE_5_BOTS, STATE_WORD };
 
 function StateIcon({ state }: { readonly state: BotState }): ReactElement {
   switch (state) {
@@ -34,9 +30,6 @@ function StateIcon({ state }: { readonly state: BotState }): ReactElement {
   }
 }
 
-/** Bots that arrive in phase 5; until then they pass clips through. */
-export const PHASE_5_BOTS: ReadonlySet<BotId> = new Set<BotId>(["editor", "rvs"]);
-
 function BotNodeView({ data, sourcePosition = Position.Right, targetPosition = Position.Left }: NodeProps<BotFlowNode>): ReactElement {
   const bot = BOT_REGISTRY[data.bot];
   return (
@@ -45,17 +38,22 @@ function BotNodeView({ data, sourcePosition = Position.Right, targetPosition = P
       <button
         type="button"
         className={`bot-node bot-node-${data.state}`}
+        data-bot={data.bot}
         aria-busy={data.state === "working"}
         aria-haspopup="dialog"
         onClick={() => {
           data.onOpen(data.bot);
         }}
       >
-        <span className="bot-node-name">{bot.name}</span>
+        <span className="bot-node-name">
+          <BotAvatar id={data.bot} />
+          {bot.name}
+        </span>
         <span className="bot-node-state">
           <StateIcon state={data.state} />
           <span>{STATE_WORD[data.state]}</span>
         </span>
+        {data.badge !== null && <span className="bot-node-badge">{data.badge}</span>}
         {bot.usesEngine && (
           <span className="bot-node-ai">
             <EngineIcon className="icon" />

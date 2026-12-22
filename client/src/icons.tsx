@@ -1,3 +1,4 @@
+import type { BotId } from "@powsy/shared";
 import type { ReactElement } from "react";
 
 interface IconProps {
@@ -180,11 +181,51 @@ export function FilmIcon({ className }: IconProps): ReactElement {
   );
 }
 
+export function HelpIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.2" />
+      <path d="M12 17h.01" />
+    </svg>
+  );
+}
+
 export function HandIcon({ className }: IconProps): ReactElement {
   return (
     <svg {...base} className={className}>
       <path d="M4 13.5l4.5 4.5c1 1 2.2 1.5 3.5 1.5h3.5a4 4 0 0 0 4-4V9.5a1.5 1.5 0 0 0-3 0V12" />
       <path d="M16.5 12V6.5a1.5 1.5 0 0 0-3 0V11.5M13.5 11.5V5a1.5 1.5 0 0 0-3 0v6.5M10.5 11.5V7a1.5 1.5 0 0 0-3 0v7.5L6 13a1.5 1.5 0 0 0-2 .5" />
+    </svg>
+  );
+}
+
+export function OfficeIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <path d="M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16M16 9h2a2 2 0 0 1 2 2v10M2.5 21h19M8 7.5h4M8 11.5h4M8 15.5h4" />
+    </svg>
+  );
+}
+
+export function CanvasIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg {...base} className={className}>
+      <rect x="3" y="3.5" width="7" height="6" rx="1.5" />
+      <rect x="14" y="14.5" width="7" height="6" rx="1.5" />
+      <path d="M10 6.5h5.5a2 2 0 0 1 2 2v6" />
+    </svg>
+  );
+}
+
+/** A small cube in the bot's colour. The colours come from the stylesheet. */
+export function BotAvatar({ id, className }: IconProps & { readonly id: BotId }): ReactElement {
+  const classes = `bot-avatar bot-avatar-${id}${className === undefined ? "" : ` ${className}`}`;
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false" className={classes}>
+      <path className="bot-avatar-top" d="M8 1l7 3.5L8 8 1 4.5z" />
+      <path className="bot-avatar-left" d="M1 4.5L8 8v7l-7-3.5z" />
+      <path className="bot-avatar-right" d="M15 4.5L8 8v7l7-3.5z" />
     </svg>
   );
 }

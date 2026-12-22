@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, type ReactElement, type ReactNode } from "react";
 import { CloseIcon } from "../icons";
+import { prefersReducedMotion } from "../lib/reducedMotion";
 
 const EXIT_MS = 190;
 
@@ -14,10 +15,6 @@ export function useModalClose(): () => void {
   const ctx = useContext(ModalContext);
   if (ctx === null) throw new Error("useModalClose must be used inside <Modal>");
   return ctx.close;
-}
-
-function prefersReducedMotion(): boolean {
-  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 export interface ModalProps {

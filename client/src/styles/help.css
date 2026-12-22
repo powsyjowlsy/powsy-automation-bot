@@ -1,0 +1,38 @@
+/* ---------- Help menu ---------- */
+
+.help-menu {
+  position: relative;
+}
+
+.help-menu-panel {
+  width: 14rem;
+}
+
+/* ---------- Help modals ---------- */
+
+.help-body {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+
+.help-body p {
+  margin: 0;
+}
+
+.help-list {
+  margin: 0;
+  padding-left: var(--space-6);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.help-list code {
+  font-family: var(--mono);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+
+.help-foot {
+  justify-content: flex-end;
+}

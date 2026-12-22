@@ -1,7 +1,9 @@
 import { BOT_IDS, BOT_REGISTRY, type LogSource, type PipelineEvent } from "@powsy/shared";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { CheckIcon, WarnIcon, WorkingIcon } from "../icons";
+import { BotAvatar, CheckIcon, FailIcon, WarnIcon, WorkingIcon } from "../icons";
+import { deriveBotStates } from "../lib/botStates";
 import { formatClock } from "../lib/format";
+import { managerStatus, type ManagerStatus } from "../lib/managerStatus";
 import { useAppStore, type LogStatus } from "../store/useAppStore";
 
 const SOURCES: readonly LogSource[] = [...BOT_IDS, "system"];
@@ -16,6 +18,12 @@ const STATUS: Record<LogStatus, { text: string; icon: ReactElement }> = {
   reconnecting: { text: "Reconnecting", icon: <WarnIcon className="icon icon-warn" /> },
 };
 
+const LEVEL_ICON: Record<ManagerStatus["level"], ReactElement> = {
+  ok: <CheckIcon className="icon icon-ok" />,
+  warning: <WarnIcon className="icon icon-warn" />,
+  error: <FailIcon className="icon icon-fail" />,
+};
+
 /** Shows the lines whose source is on; every line when none is. */
 export function filterLog(log: readonly PipelineEvent[], on: ReadonlySet<LogSource>): readonly PipelineEvent[] {
   return on.size === 0 ? log : log.filter((e) => on.has(e.bot));
@@ -24,6 +32,9 @@ export function filterLog(log: readonly PipelineEvent[], on: ReadonlySet<LogSour
 export function BotLog(): ReactElement {
   const log = useAppStore((s) => s.log);
   const status = useAppStore((s) => s.logStatus);
+  const batch = useAppStore((s) => s.batch);
+  const states = useMemo(() => deriveBotStates(log, batch), [log, batch]);
+  const manager = managerStatus(states, batch, status);
   const [on, setOn] = useState<ReadonlySet<LogSource>>(new Set());
   const shown = useMemo(() => filterLog(log, on), [log, on]);
   const scroller = useRef<HTMLOListElement>(null);
@@ -50,7 +61,7 @@ export function BotLog(): ReactElement {
     <section className="card" aria-labelledby="log-title">
       <div className="card-head">
         <h2 id="log-title">Bot log</h2>
-        <p className="log-status" role="status">
+        <p className="log-connection" role="status">
           {icon}
           <span>{text}</span>
         </p>
@@ -76,6 +87,7 @@ export function BotLog(): ReactElement {
               toggle(s);
             }}
           >
+            {s === "system" ? null : <BotAvatar id={s} />}
             {sourceName(s)}
           </button>
         ))}
@@ -110,6 +122,10 @@ export function BotLog(): ReactElement {
           ))}
         </ol>
       )}
+      <footer className="log-status" role="status">
+        {LEVEL_ICON[manager.level]}
+        <span>{manager.text}</span>
+      </footer>
     </section>
   );
 }

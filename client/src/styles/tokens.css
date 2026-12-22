@@ -17,6 +17,32 @@
   --warn-bg: #fdf3e1;
   --fail-bg: #fdecea;
   --focus: #2557d6;
+  /* One colour per bot, the same in both themes. */
+  --bot-loader: #EAB308;
+  --bot-editor: #EC4899;
+  --bot-rvs: #8B5CF6;
+  --bot-seo: #22C55E;
+  --bot-scheduler: #3B82F6;
+  --bot-manager: #06B6D4;
+  --bot-posting: #F97316;
+  /* Highlights, also shared by both themes: dark text on both. */
+  --handoff: #FACC15;
+  --on-handoff: #111827;
+  --drop-bg: #F97316;
+  --on-drop: #111827;
+  /* Office scene: daylight. */
+  --office-floor: #E9E4DA;
+  --office-floor-alt: #DED7CA;
+  --office-wall: #C9D3E0;
+  --office-wall-side: #B5C1D1;
+  --office-wood: #B07A4F;
+  --office-metal: #8A94A3;
+  --office-fabric: #7C8DB5;
+  --office-screen: #4FD1C5;
+  --office-neon: #F59E0B;
+  --office-glow: transparent;
+  --office-shadow: rgba(0, 0, 0, 0.18);
+  --office-face: #1F2937;
   --shadow-card: 0 1px 2px oklch(0 0 0 / 0.05), 0 8px 20px -4px oklch(0 0 0 / 0.04);
   --shadow-modal: 0 2px 4px oklch(0 0 0 / 0.08), 0 24px 48px -12px oklch(0 0 0 / 0.25);
   --radius: 10px;
@@ -63,6 +89,19 @@
   --warn-bg: #33270f;
   --fail-bg: #3a1c1a;
   --focus: #9dbbff;
+  /* Office scene: neon. */
+  --office-floor: #1B1F2E;
+  --office-floor-alt: #222842;
+  --office-wall: #2A2F4A;
+  --office-wall-side: #232843;
+  --office-wood: #5B3E2B;
+  --office-metal: #4A5268;
+  --office-fabric: #3B3F73;
+  --office-screen: #22D3EE;
+  --office-neon: #F472B6;
+  --office-glow: #A78BFA;
+  --office-shadow: rgba(0, 0, 0, 0.45);
+  --office-face: #0B1020;
   --shadow-card: inset 0 1px 0 0 oklch(1 0 0 / 0.05);
   --shadow-modal: inset 0 1px 0 0 oklch(1 0 0 / 0.08), 0 24px 48px -12px oklch(0 0 0 / 0.6);
 }
