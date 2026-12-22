@@ -72,7 +72,7 @@ export function HandoffView({ batchId, api = defaultApi }: { readonly batchId: s
 
   return (
     <section className="stack" aria-labelledby="handoff-title">
-      <h3 id="handoff-title" className="section-title">
+      <h3 id="handoff-title" className="section-title handoff-title" tabIndex={-1}>
         Hand to Claude
       </h3>
       {load.kind === "loading" ? <p className="field-hint">Getting the posts ready...</p> : null}

@@ -10,7 +10,6 @@
   z-index: 10;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-4);
   min-height: var(--header-height);
   padding: var(--space-2) var(--space-6);
@@ -22,7 +21,7 @@
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  margin: 0;
+  margin: 0 auto 0 0;
   min-width: 0;
   font-size: var(--text-h1);
   font-weight: 700;
@@ -41,6 +40,37 @@
   gap: var(--space-2);
 }
 
+/* One wrapper per control, so a width band can hide it. */
+.topbar-actions > div {
+  display: flex;
+  flex: none;
+}
+
+.topbar-actions .segmented-options {
+  flex-wrap: nowrap;
+}
+
+/* A save error hangs under the switch, so the bar stays one line and the page no wider. */
+.affiliate {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  min-width: 0;
+}
+
+.topbar-actions .affiliate .field-error {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  width: max-content;
+  max-width: 18rem;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--fail);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow-modal);
+}
+
 .header-menu {
   position: relative;
   display: none;
@@ -52,7 +82,10 @@
   top: calc(100% + var(--space-2));
   z-index: 20;
   width: min(20rem, calc(100dvw - 2rem));
+  max-height: calc(100dvh - var(--header-height) - var(--space-4));
+  overflow-y: auto;
   display: grid;
+  align-content: start;
   gap: var(--space-3);
   padding: var(--space-4);
   background: var(--surface);
@@ -102,18 +135,114 @@
   display: flex;
 }
 
-@media (max-width: 768px) {
-  .topbar {
-    padding: var(--space-2) var(--space-4);
-    gap: var(--space-3);
-  }
+.header-menu-panel > div {
+  display: grid;
+  gap: var(--space-1);
+}
 
-  .topbar-actions {
+.header-menu-panel .button,
+.header-menu-panel .switch {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+/*
+ * Width bands. A control with a copy in the bar and one in the menu shows exactly one:
+ *   bar-wide-only  in the bar at 1180px or wider
+ *   bar-mid-up     in the bar at 769px or wider
+ *   menu-mid       in the menu below 1180px (both narrower bands)
+ *   menu-narrow    in the menu at 768px or less
+ */
+@media (min-width: 1180px) {
+  .topbar .menu-mid {
+    display: none;
+  }
+}
+
+@media (max-width: 1179.98px) {
+  .topbar .bar-wide-only {
     display: none;
   }
 
   .header-menu {
     display: block;
+  }
+}
+
+@media (min-width: 768.02px) {
+  .topbar .menu-narrow {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .topbar .bar-mid-up,
+  .topbar-actions {
+    display: none;
+  }
+}
+
+/* Just above the phone band the full-size wordmark leaves no room for the rest. */
+@media (min-width: 768.02px) and (max-width: 899.98px) {
+  .topbar {
+    padding: var(--space-2) var(--space-4);
+    gap: var(--space-3);
+  }
+
+  .wordmark {
+    font-size: var(--text-body);
+  }
+}
+
+/* The whole bar needs tighter spacing to stay on one line here. */
+@media (min-width: 1180px) and (max-width: 1479.98px) {
+  .topbar {
+    padding: var(--space-2) var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .wordmark {
+    font-size: var(--text-body);
+    gap: var(--space-1);
+  }
+
+  .topbar-actions {
+    gap: var(--space-1);
+  }
+
+  .topbar-actions .button {
+    padding: 0 var(--space-2);
+    gap: var(--space-1);
+  }
+
+  .topbar-actions .view-switch .segmented-option span {
+    padding: 0 var(--space-2);
+    gap: var(--space-1);
+  }
+
+  .topbar-actions .switch {
+    padding: 0;
+    gap: var(--space-2);
+  }
+}
+
+/* Narrowest full bar: smaller text, and the labels stand without their icons on three buttons. */
+@media (min-width: 1180px) and (max-width: 1279.98px) {
+  .topbar-actions {
+    font-size: 0.9375rem;
+  }
+
+  .topbar-actions .help-menu > .button .icon,
+  .topbar-actions .button-handoff .icon,
+  .topbar-actions .bar-run .icon {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .topbar {
+    padding: var(--space-2) var(--space-4);
+    gap: var(--space-3);
   }
 }
 

@@ -3,6 +3,8 @@ import { BatchPanel } from "./batch/BatchPanel";
 import { BotLog } from "./components/BotLog";
 import { DropOverlay } from "./components/DropOverlay";
 import { EnginesModal } from "./components/EnginesModal";
+import { HowToUseModal } from "./components/HowToUseModal";
+import { SetupGuideModal } from "./components/SetupGuideModal";
 import { TopBar } from "./components/TopBar";
 import { OfficeView } from "./office/OfficeView";
 import { BotSettingsModal } from "./panels/BotSettingsModal";
@@ -20,6 +22,8 @@ function ModalHost(): ReactElement | null {
     setOpenModal({ kind: "none" });
   }, [setOpenModal]);
   if (open.kind === "engines") return <EnginesModal onClosed={closed} />;
+  if (open.kind === "help") return <HowToUseModal onClosed={closed} />;
+  if (open.kind === "setup") return <SetupGuideModal onClosed={closed} />;
   if (open.kind === "bot") return <BotSettingsModal key={open.id} id={open.id} onClosed={closed} />;
   if (open.kind === "video") return <VideoDetailModal key={open.id} id={open.id} onClosed={closed} />;
   return null;
