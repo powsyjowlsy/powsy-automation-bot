@@ -6,6 +6,7 @@ import { AffiliateSwitch } from "./AffiliateSwitch";
 import { EngineStatusButton } from "./EngineStatusButton";
 import { HeaderMenu } from "./HeaderMenu";
 import { ThemeToggle } from "./ThemeToggle";
+import { ViewSwitch } from "./ViewSwitch";
 
 export function RunEverythingButton({ className = "button" }: { readonly className?: string }): ReactElement {
   const busy = useAppStore((s) => s.batchBusy);
@@ -34,6 +35,7 @@ export function TopBar({ theme, onThemeChange }: { readonly theme: Theme; readon
         <span className="tagline">24/7</span>
       </h1>
       <div className="topbar-actions">
+        <ViewSwitch />
         <EngineStatusButton />
         <AffiliateSwitch />
         <ThemeToggle theme={theme} onChange={onThemeChange} />

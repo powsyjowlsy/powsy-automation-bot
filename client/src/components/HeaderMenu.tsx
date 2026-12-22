@@ -4,8 +4,9 @@ import type { Theme } from "../theme";
 import { AffiliateSwitch } from "./AffiliateSwitch";
 import { EngineStatusButton } from "./EngineStatusButton";
 import { ThemeToggle } from "./ThemeToggle";
+import { ViewSwitch } from "./ViewSwitch";
 
-/** At 768px or less: one button that shows Engines, Affiliate mode and Theme. */
+/** At 768px or less: one button that shows the view switch, Engines, Affiliate mode and Theme. */
 export function HeaderMenu({ theme, onThemeChange }: { readonly theme: Theme; readonly onThemeChange: (t: Theme) => void }): ReactElement {
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -47,6 +48,7 @@ export function HeaderMenu({ theme, onThemeChange }: { readonly theme: Theme; re
         {open ? <CloseIcon className="icon" /> : <MenuIcon className="icon" />}
       </button>
       <div id={panelId} className="header-menu-panel" hidden={!open}>
+        <ViewSwitch />
         <EngineStatusButton
           onOpen={() => {
             setOpen(false);

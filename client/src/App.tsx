@@ -3,6 +3,7 @@ import { BatchPanel } from "./batch/BatchPanel";
 import { BotLog } from "./components/BotLog";
 import { EnginesModal } from "./components/EnginesModal";
 import { TopBar } from "./components/TopBar";
+import { OfficeView } from "./office/OfficeView";
 import { BotSettingsModal } from "./panels/BotSettingsModal";
 import { browserEventSource, connectLogStream } from "./store/logStream";
 import { appStore, useAppStore } from "./store/useAppStore";
@@ -25,6 +26,7 @@ function ModalHost(): ReactElement | null {
 
 export function App({ initialTheme }: { readonly initialTheme: Theme }): ReactElement {
   const [theme, setTheme] = useState<Theme>(initialTheme);
+  const view = useAppStore((s) => s.view);
 
   const changeTheme = useCallback((t: Theme) => {
     setTheme(t);
@@ -41,7 +43,7 @@ export function App({ initialTheme }: { readonly initialTheme: Theme }): ReactEl
     <div className="page">
       <TopBar theme={theme} onThemeChange={changeTheme} />
       <main className="content">
-        <CanvasView />
+        {view === "office" ? <OfficeView /> : <CanvasView />}
         <div className="work-grid">
           <VideosCard />
           <BatchPanel />

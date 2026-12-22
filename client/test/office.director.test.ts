@@ -29,6 +29,14 @@ const spotTile = (id: string | null) => {
 const says = (sim: OfficeSim) => sim.bots.filter((b) => b.bubble?.kind === "say");
 const idleBehaviour = (b: OfficeBot) => b.id === "editor" || b.id === "rvs" || b.state === "idle";
 
+// Worked out once: the checks below look tiles up on every step of long runs.
+const tileKey = (t: Tile) => `${t.x},${t.y}`;
+const floorTiles = new Set(
+  Array.from({ length: OFFICE_MAP.cols * OFFICE_MAP.rows }, (_, i) => ({ x: i % OFFICE_MAP.cols, y: Math.floor(i / OFFICE_MAP.cols) }))
+    .filter((t) => isWalkable(t))
+    .map(tileKey),
+);
+
 /** Holds on every step of every run. */
 function check(before: OfficeSim, after: OfficeSim, still: boolean): void {
   const problems: string[] = [];
@@ -37,7 +45,7 @@ function check(before: OfficeSim, after: OfficeSim, still: boolean): void {
   if (new Set(spots).size !== spots.length) problems.push("shared spot");
   for (const b of after.bots) {
     const chain = [b.tile, ...(b.next === null ? [] : [b.next]), ...b.path];
-    if (!chain.every((t) => isWalkable(t))) problems.push(`${b.id} off the floor`);
+    if (!chain.every((t) => floorTiles.has(tileKey(t)))) problems.push(`${b.id} off the floor`);
     if (chain.some((t, i) => i > 0 && gap(t, chain[i - 1] ?? t) !== 1)) problems.push(`${b.id} jumps in its path`);
     if (!idleBehaviour(b) && b.bubble?.kind === "say" && b.bubble.text !== BATCH_LINE) problems.push(`${b.id} chats while busy`);
     const moved = gap(botPosition(bot(before, b.id)), botPosition(b));

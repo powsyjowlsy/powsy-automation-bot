@@ -1,0 +1,274 @@
+/* ---------- Office scene ---------- */
+
+/* The stage is sized from this box's width, so its content must not widen it. */
+.office-wrap {
+  contain: inline-size;
+  width: 100%;
+  min-width: 0;
+}
+
+.office-stage {
+  position: relative;
+  isolation: isolate;
+  margin: 0 auto;
+}
+
+.office-canvas {
+  display: block;
+  image-rendering: pixelated;
+}
+
+/* ---------- Bubbles ---------- */
+
+.office-bubble {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: min(180px, calc(100% - 8px));
+  pointer-events: none;
+}
+
+.office-bubble-body {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-small);
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  transform-origin: var(--tail-x, 50%) 100%;
+  animation: office-bubble-in var(--dur-short) var(--ease-out);
+}
+
+.office-bubble-body::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: var(--tail-x, 50%);
+  width: 9px;
+  height: 9px;
+  margin-left: -5.5px;
+  border-right: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  background: var(--surface);
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.office-bubble .icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+@keyframes office-bubble-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+/* ---------- Bot buttons ---------- */
+
+/* The transform places the button, so hover and press styles go on ::before. */
+.office-bot-button {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: var(--depth, 1);
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.office-bot-button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid transparent;
+  border-radius: inherit;
+  transition:
+    transform var(--dur-micro) var(--ease-out),
+    border-color var(--dur-micro) var(--ease-out),
+    background-color var(--dur-micro) var(--ease-out);
+}
+
+.office-bot-button:hover::before {
+  border-color: var(--text-muted);
+  background: color-mix(in srgb, var(--surface) 20%, transparent);
+}
+
+.office-bot-button:active::before {
+  transform: scale(0.95);
+}
+
+/* A light or dark band inside the ring, so it reads on any part of the scene. */
+.office-bot-button:focus-visible {
+  z-index: 10;
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--surface), inset 0 0 0 2px var(--surface);
+}
+
+/* ---------- Paused banner ---------- */
+
+.office-banner {
+  position: absolute;
+  top: var(--space-2);
+  left: 50%;
+  z-index: 30;
+  width: max-content;
+  max-width: calc(100% - var(--space-4));
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: var(--text-small);
+  font-weight: 600;
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+  /* A short wait, so a normal page load does not flash it. */
+  animation: office-banner-in 0s 400ms both;
+}
+
+@keyframes office-banner-in {
+  from {
+    visibility: hidden;
+  }
+}
+
+/* ---------- Bot list ---------- */
+
+.office-list {
+  display: none;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.office-list-always {
+  display: grid;
+}
+
+.office-list-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform var(--dur-micro) var(--ease-out);
+}
+
+.office-list-row:hover {
+  border-color: var(--accent);
+}
+
+.office-list-row:active {
+  transform: scale(0.97);
+}
+
+.office-list-name {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-2);
+  min-width: 0;
+  font-weight: 700;
+}
+
+.office-list-name .small {
+  font-weight: 400;
+}
+
+.office-list-state {
+  font-size: var(--text-small);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .office-bot-button {
+    display: none;
+  }
+
+  .office-list {
+    display: grid;
+  }
+
+  .office-wrap + .office-list {
+    margin-top: var(--space-3);
+  }
+}
+
+/* ---------- Bot avatar ---------- */
+
+.bot-avatar {
+  flex: none;
+}
+
+.bot-avatar-loader {
+  --bot: var(--bot-loader);
+}
+
+.bot-avatar-editor {
+  --bot: var(--bot-editor);
+}
+
+.bot-avatar-rvs {
+  --bot: var(--bot-rvs);
+}
+
+.bot-avatar-seo {
+  --bot: var(--bot-seo);
+}
+
+.bot-avatar-scheduler {
+  --bot: var(--bot-scheduler);
+}
+
+.bot-avatar-manager {
+  --bot: var(--bot-manager);
+}
+
+.bot-avatar-posting {
+  --bot: var(--bot-posting);
+}
+
+.bot-avatar-top {
+  fill: color-mix(in srgb, var(--bot), white 20%);
+}
+
+.bot-avatar-left {
+  fill: var(--bot);
+}
+
+.bot-avatar-right {
+  fill: color-mix(in srgb, var(--bot), black 20%);
+}
