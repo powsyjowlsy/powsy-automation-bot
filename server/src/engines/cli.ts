@@ -262,7 +262,8 @@ export async function callEngineOnce<T>(deps: EngineRunDeps, tool: ToolStart, re
 
   if (parsed === null || !parsed.succeeded || res.exitCode !== 0) {
     const usage = parsed?.usage ?? noUsage;
-    if (AUTH_RE.test(problemText)) return fail("auth", `The CLI is not signed in: ${problemText}`, false, usage);
+    // Without the CLI's own words: they can hold a sign-in link or code, and this message is stored.
+    if (AUTH_RE.test(problemText)) return fail("auth", "The CLI is not signed in.", false, usage);
     if (QUOTA_RE.test(problemText)) {
       return fail("quota", `Subscription limit reached: ${problemText}`, false, usage, parseResetAt(problemText, deps.now()));
     }

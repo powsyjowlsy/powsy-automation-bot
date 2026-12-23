@@ -1,15 +1,16 @@
 import { appendLog } from "../db/botLog.js";
-import type { Db } from "../db/database.js";
-import { BudgetExhaustedError, EngineFailedError, EngineSetupError, QuotaError, retryDelayMs } from "../engines/engineCalls.js";
+import { inTransaction, type Db } from "../db/database.js";
+import { BudgetExhaustedError, EngineFailedError, EngineSetupError, QuotaError, SignInLostError, giveBackCliCall, retryDelayMs } from "../engines/engineCalls.js";
 import { MediaError } from "../media/probe.js";
 import { loadBotSettings } from "../settings/botSettings.js";
+import { holdMessage, loadHold, setHold } from "./hold.js";
 import type { Pipeline } from "./orchestrator.js";
-import { claimNextJob, completeJob, failJob, getJob, parkJob, requeueInterruptedJobs, retryJobLater, type Job } from "./queue.js";
+import { claimNextJob, completeJob, failJob, getJob, parkJob, requeueInterruptedJobs, requeueJob, retryJobLater, type Job } from "./queue.js";
 
 /*
  * Runs queued jobs one at a time, so the subscriptions see one AI call at a time and
  * FFmpeg never competes with itself for the CPU. Checks the queue every `pollMs`, and
- * at once when kicked (new batch, Continue).
+ * at once when kicked (new batch, Continue, Resume). Takes nothing while work is on hold.
  */
 
 /** A job holds its lease this long. Longer than any single step, so it isn't retaken. */
@@ -29,6 +30,8 @@ const pad = (n: number): string => String(n).padStart(2, "0");
 export class Worker {
   private timer: NodeJS.Timeout | null = null;
   private busy: Promise<void> | null = null;
+  /** Resolves when the job that is running ends, however it ends. Null: none is running. */
+  private running: Promise<void> | null = null;
   private readonly controller = new AbortController();
   private stopped = false;
 
@@ -70,23 +73,70 @@ export class Worker {
     await this.busy;
   }
 
-  /** Claims and runs one due job. Returns false when nothing was due. */
+  isRunning(): boolean {
+    return this.running !== null;
+  }
+
+  /**
+   * Waits until no job is running. Set a hold first, or the next job can start right after.
+   * False when the app is closing: the job may then have been cut off.
+   */
+  async whenIdle(): Promise<boolean> {
+    while (this.running !== null) await this.running;
+    return !this.stopped;
+  }
+
+  /** Claims and runs one due job. Returns false when nothing was due or work is on hold. */
   async runOnce(): Promise<boolean> {
-    const { db, pipeline, now } = this.opts;
+    const { db, now } = this.opts;
+    if (loadHold(db, now()) !== null) return false;
     const job = claimNextJob(db, now(), LEASE_MS);
     if (job === null) return false;
+    let ended = (): void => undefined;
+    this.running = new Promise((resolve) => {
+      ended = resolve;
+    });
+    try {
+      return await this.runJob(job);
+    } finally {
+      this.running = null;
+      ended();
+    }
+  }
+
+  /** Returns false when the app is closing. */
+  private async runJob(job: Job): Promise<boolean> {
+    const { db, pipeline, now } = this.opts;
     try {
       await pipeline.runJob(job, this.controller.signal);
       completeJob(db, job.id, now());
     } catch (err) {
-      if (this.controller.signal.aborted) {
+      if (err instanceof SignInLostError) {
+        // Also when the app is closing, so that the next start doesn't ask again.
+        this.pauseWork(job, err);
+      } else if (this.controller.signal.aborted) {
         // Shutting down: leave it "running"; startup puts it back in the queue.
         return false;
+      } else {
+        this.handleFailure(job, err);
       }
-      this.handleFailure(job, err);
     }
     pipeline.afterJob(getJob(db, job.id) ?? job);
     return true;
+  }
+
+  /** Undoes the job's try and puts all work on hold, in one step, so neither can be lost. */
+  private pauseWork(job: Job, lost: SignInLostError): void {
+    const { db, now } = this.opts;
+    const at = now();
+    const hold = inTransaction(db, () => {
+      if (job.batchId !== null) giveBackCliCall(db, job.batchId);
+      requeueJob(db, job.id, lost.message, at);
+      // Work that already waits for Claude can't go on, whatever happens to Gemini.
+      const earlier = loadHold(db, at);
+      return earlier?.engine === "claude-cli" ? earlier : setHold(db, "sign-in-lost", lost.engine, at);
+    });
+    appendLog(db, { bot: job.bot, level: "warn", kind: "warning", message: `${holdMessage(hold)} Sign in again, then press Resume.`, videoId: job.videoId }, at);
   }
 
   private handleFailure(job: Job, err: unknown): void {

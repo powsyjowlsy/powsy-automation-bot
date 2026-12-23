@@ -91,13 +91,20 @@ export function captionsFor(platforms: readonly string[]): unknown {
 }
 
 export interface Harness {
+  /** Another one after `restart`, so read it from here each time. */
   readonly db: Db;
   readonly dataDir: string;
   readonly calls: Call[];
+  /** Another one after `restart`. */
   readonly pipeline: Pipeline;
   readonly engines: EngineMonitor;
+  /** Programs that are not installed. */
+  readonly missing: Set<string>;
   clock: Date;
+  /** The last engine check. */
   report: EngineReport;
+  /** Makes a fresh engine check. By default it finds what the last one found. */
+  check: () => EngineReport | Promise<EngineReport>;
   agyConfig: string;
   /** Antigravity CLI's own settings file. Null: there is none, as on a fresh install. */
   agySettings: string | null;
@@ -108,6 +115,8 @@ export interface Harness {
   agy: (call: Call) => RunResult;
   /** Answers RVS Revise's calls to either engine, before `claude` and `agy` are asked. */
   review: (call: Call) => RunResult;
+  /** Closes the app and opens it again on the same data. Needs a database on disk. */
+  readonly restart: () => void;
   readonly cleanup: () => void;
   readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
   readonly findExecutable: (name: string) => Promise<string | null>;
@@ -126,20 +135,24 @@ export function readyReport(gemini: boolean): EngineReport {
 }
 
 /** `migrations` can stop short of the newest, to stand in for a database an older version left. */
-export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Harness {
+export function createHarness(migrations: readonly Migration[] = MIGRATIONS, storage: "memory" | "disk" = "memory"): Harness {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), "powsy-test-"));
-  const db = openDatabase(":memory:");
+  const dbFile = storage === "disk" ? path.join(dataDir, "powsy.sqlite") : ":memory:";
+  const db = openDatabase(dbFile);
   runMigrations(db, migrations);
   const calls: Call[] = [];
   const claudeFolder = claudeSignInDir(dataDir);
-  const findExecutable = (name: string): Promise<string | null> => Promise.resolve(`/bin/${name}`);
+  const missing = new Set<string>();
+  const findExecutable = (name: string): Promise<string | null> => Promise.resolve(missing.has(name) ? null : `/bin/${name}`);
 
   const h: Harness = {
     db,
     dataDir,
     calls,
+    missing,
     clock: new Date("2026-12-21T02:00:00.000Z"), // 10:00 in Manila, a Monday
     report: readyReport(true),
+    check: () => h.report,
     agyConfig: JSON.stringify({ userSettings: { useAiCredits: false } }),
     agySettings: null,
     probe: () => result({ stdout: PROBE_MP4 }),
@@ -147,8 +160,14 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
     claude: () => claudeOk(captionsFor(["tiktok"])),
     agy: () => agyOk(UNDERSTOOD),
     review: (call) => reviewOk(call, REVIEW_PASS),
+    restart: () => {
+      if (storage !== "disk") throw new Error("Only a database on disk outlives a restart.");
+      h.db.close();
+      Object.assign(h, { db: openDatabase(dbFile) });
+      Object.assign(h, { pipeline: newPipeline() });
+    },
     cleanup: () => {
-      db.close();
+      h.db.close();
       rmSync(dataDir, { recursive: true, force: true });
       // A refused start can be hidden by a fallback, so it is checked again here.
       if (calls.some((c) => c.command === "/bin/claude" && c.claudeFolder !== claudeFolder)) throw new Error(WRONG_FOLDER);
@@ -185,32 +204,33 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
     },
     engines: {
       latest: () => h.report,
-      run: () => Promise.resolve(h.report),
+      run: async () => h.check(),
     },
     pipeline: undefined as unknown as Pipeline,
   };
 
-  const pipeline = new Pipeline({
-    db,
-    dataDir,
-    engines: h.engines,
-    run: h.run,
-    findExecutable: h.findExecutable,
-    claudeStart: h.claudeStart,
-    fileExists: async (file) => {
-      try {
-        await access(file);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    readTextFile: h.readTextFile,
-    homeDir: HOME,
-    platform: process.platform,
-    now: () => h.clock,
-    sleep: () => Promise.resolve(),
-  });
-  (h as { pipeline: Pipeline }).pipeline = pipeline;
+  const newPipeline = (): Pipeline =>
+    new Pipeline({
+      db: h.db,
+      dataDir,
+      engines: h.engines,
+      run: h.run,
+      findExecutable: h.findExecutable,
+      claudeStart: h.claudeStart,
+      fileExists: async (file) => {
+        try {
+          await access(file);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      readTextFile: h.readTextFile,
+      homeDir: HOME,
+      platform: process.platform,
+      now: () => h.clock,
+      sleep: () => Promise.resolve(),
+    });
+  Object.assign(h, { pipeline: newPipeline() });
   return h;
 }

@@ -91,7 +91,7 @@ export function captionNotes({ captionsWanted, captionsBurned, notes }: EditResu
   return captionsWanted && !captionsBurned ? notes.filter((n) => n.startsWith(LEFT_OUT)) : [];
 }
 
-/** Null when the video has no sound. Quota, budget and stop requests end the job, as for every AI call. */
+/** Null when the video has no sound. Quota, budget, a lost sign-in and stop requests end the job, as for every AI call. */
 export async function speechFor(deps: PipelineDeps, understanding: Understanding, { video, batch, params, workDir, log }: SpeechRequest, signal: AbortSignal): Promise<Speech | null> {
   const stored = storedSpeechLines(deps.db, video.id);
   if (stored !== null) return { lines: stored, notes: [] };

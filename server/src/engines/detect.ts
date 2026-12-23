@@ -38,7 +38,7 @@ export interface DetectDeps {
 export interface DetectOptions {
   /** Send one short test prompt to Antigravity CLI. Uses a little Google AI Pro quota. */
   readonly deep: boolean;
-  /** Result of the last test prompt, reused by quick runs while agy is still installed. */
+  /** Result of the last test prompt, reused by quick runs while agy is still signed in. */
   readonly previousAntigravity?: EngineCheck | null;
 }
 
@@ -191,6 +191,16 @@ interface AgyOutcome {
   readonly tested: boolean;
 }
 
+/** `agy login --status` exits 0 when signed in, 1 otherwise. It sends no prompt. Null: it did not say. */
+async function agySignedIn(deps: DetectDeps, exe: string): Promise<boolean | null> {
+  try {
+    const { exitCode } = await deps.run(exe, { args: ["login", "--status"], timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
+    return exitCode === 0 ? true : exitCode === 1 ? false : null;
+  } catch {
+    return null;
+  }
+}
+
 async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<AgyOutcome> {
   const label = "Antigravity CLI (Gemini, experimental)";
   const signInFix = "Run agy login in a terminal and sign in with your Google AI Pro account. Then press Test Gemini.";
@@ -212,18 +222,14 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
     );
   }
   if (!opts.deep) {
+    // Asked even after a test prompt worked: the sign-in can be lost since then.
+    const signedIn = await agySignedIn(deps, exe);
+    if (signedIn === false) {
+      return untested("warn", "Antigravity CLI is installed but not signed in.", "Run agy login in a terminal and sign in with your Google AI Pro account.");
+    }
     if (opts.previousAntigravity) return { check: opts.previousAntigravity, tested: true };
-    // `agy login --status` exits 0 when signed in, 1 otherwise. It sends no prompt.
-    try {
-      const status = await deps.run(exe, { args: ["login", "--status"], timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
-      if (status.exitCode === 1) {
-        return untested("warn", "Antigravity CLI is installed but not signed in.", "Run agy login in a terminal and sign in with your Google AI Pro account.");
-      }
-      if (status.exitCode === 0) {
-        return untested("ok", "Signed in. Gemini takes video work; its first real call is the test, and Claude takes over if it fails.");
-      }
-    } catch {
-      // Fall through to the generic message.
+    if (signedIn === true) {
+      return untested("ok", "Signed in. Gemini takes video work; its first real call is the test, and Claude takes over if it fails.");
     }
     return untested("warn", `Found at ${exe}. Not tested yet.`, "Press Test Gemini to send one short test prompt.");
   }
@@ -343,7 +349,7 @@ export function createEngineMonitor(
 
   const runOnce = async (deep: boolean): Promise<EngineReport> => {
     const { report, antigravityTest } = await detectEnginesDetailed(deps, { deep, previousAntigravity: lastAgyTest });
-    // A missing agy clears the remembered test, so a reinstall is tested again.
+    // A missing or signed-out agy clears the remembered test, so a new one is not judged by it.
     lastAgyTest = antigravityTest;
     last = report;
     onReport(report);

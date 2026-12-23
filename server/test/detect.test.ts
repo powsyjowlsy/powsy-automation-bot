@@ -262,6 +262,23 @@ describe("createEngineMonitor", () => {
     expect(calls.filter((c) => c.startsWith("/bin/agy -p")).length).toBe(1);
   });
 
+  it("notices a lost Gemini sign-in although a test prompt worked before", async () => {
+    const calls: string[] = [];
+    const fake: Fake = { calls, found: { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: "/bin/agy" } };
+    const monitor = createEngineMonitor(deps(fake));
+    await monitor.run(deep);
+    fake.agyLogin = result({ exitCode: 1 });
+    const out = await monitor.run(quick);
+    expect(out.engines["antigravity-cli"]).toBe(false);
+    expect(out.checks.find((c) => c.id === "antigravity")?.detail).toContain("not signed in");
+    // After signing in again the old result says nothing about the new sign-in.
+    fake.agyLogin = result({ exitCode: 0 });
+    const back = await monitor.run(quick);
+    expect(back.engines["antigravity-cli"]).toBe(true);
+    expect(back.checks.find((c) => c.id === "antigravity")?.detail).toContain("first real call is the test");
+    expect(calls.filter((c) => c.startsWith("/bin/agy -p")).length).toBe(1);
+  });
+
   it("finds a tool that was installed while the app is open", async () => {
     const installed = new Set<string>();
     const findExecutable = (name: string) =>

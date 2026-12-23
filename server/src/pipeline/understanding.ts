@@ -22,10 +22,10 @@ export function geminiMediaTimeoutMs(durationMs: number | null): number {
 
 export class Understanding {
   /**
-   * The engine report on which a real Gemini call failed to start (not signed in, agy
-   * missing, paid credits not confirmed off). Gemini is skipped while that report is the
-   * latest; the next engine check makes a new report, so fixing it and pressing Check
-   * again turns Gemini back on.
+   * The engine report on which a real Gemini call failed to start (agy missing, paid
+   * credits not confirmed off). Gemini is skipped while that report is the latest; the
+   * next engine check makes a new report, so fixing it and pressing Check again turns
+   * Gemini back on.
    */
   private geminiDownOn: EngineReport | null = null;
 
@@ -88,8 +88,8 @@ export class Understanding {
         try {
           u = await this.listen(ctx, t, video.durationMs, signal);
         } catch (err) {
-          // Quota, budget and stop requests still end the job; only a Gemini that can't
-          // start or keeps failing hands the video to Claude's frames.
+          // Quota, budget, a lost sign-in and stop requests still end the job; only a Gemini
+          // that can't start or keeps failing hands the video to Claude's frames.
           if (err instanceof EngineSetupError) {
             this.markGeminiDown(bot, report, err, video.id);
           } else if (err instanceof EngineFailedError) {

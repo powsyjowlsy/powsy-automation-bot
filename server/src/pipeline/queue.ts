@@ -88,6 +88,15 @@ export function parkJob(db: Db, id: string, runAfter: Date, error: string, now: 
   );
 }
 
+/** Puts a job back as if it had not been taken. */
+export function requeueJob(db: Db, id: string, error: string, now: Date): void {
+  db.prepare("UPDATE jobs SET state = 'queued', attempts = max(attempts - 1, 0), run_after = NULL, lease_until = NULL, last_error = ?, updated_at = ? WHERE id = ?").run(
+    clipError(error),
+    now.toISOString(),
+    id,
+  );
+}
+
 /** Tries again later; the attempt still counts. */
 export function retryJobLater(db: Db, id: string, runAfter: Date, error: string, now: Date): void {
   db.prepare("UPDATE jobs SET state = 'queued', run_after = ?, lease_until = NULL, last_error = ?, updated_at = ? WHERE id = ?").run(

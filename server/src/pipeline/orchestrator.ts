@@ -7,6 +7,7 @@ import {
   type BatchStage,
   type BotParamsMap,
   type ClaudeHandoffPayload,
+  type EngineCheckId,
   type Platform,
   type PostingParams,
 } from "@powsy/shared";
@@ -41,6 +42,7 @@ import { loadAppSettings } from "../settings/appSettings.js";
 import { loadAllBotParams, loadBotSettings } from "../settings/botSettings.js";
 import { batchVideoIds, createBatch, getBatch, setBatchAudit, setBatchProgress } from "./batches.js";
 import { runEditor } from "./editorStage.js";
+import { clearHold, holdMessage, loadHold, sameHold } from "./hold.js";
 import { occupiedSlots, postsForVideos, upsertPlannedPost, markHanded } from "./posts.js";
 import { enqueueJob, jobsForBatch, videosWithActiveJobs, type Job } from "./queue.js";
 import { closeOpenReview, runReview } from "./reviewStage.js";
@@ -75,6 +77,9 @@ const NEXT_STAGE: Readonly<Record<BatchStage, BatchStage>> = {
   finished: "finished",
 };
 
+/** The engine checks that can keep Claude from working. */
+const CLAUDE_CHECKS: ReadonlySet<EngineCheckId> = new Set(["api-keys-env", "claude-installed", "claude-login"]);
+
 const PER_VIDEO: ReadonlySet<BatchStage> = new Set(["loader", "editor", "rvs", "seo"]);
 
 export function enabledPlatforms(posting: PostingParams): Platform[] {
@@ -94,19 +99,28 @@ export class Pipeline {
 
   /* ---------- Batches ---------- */
 
+  private refuseDuringHold(): void {
+    const hold = loadHold(this.deps.db, this.deps.now());
+    if (hold !== null) throw new PipelineRequestError(409, `${holdMessage(hold)} Press Resume first.`);
+  }
+
   async startBatch(requested: readonly string[] | undefined): Promise<Batch> {
     const { db } = this.deps;
-    const report = await this.understanding.engineReport();
+    this.refuseDuringHold();
+    // A new check, not the last one: a sign-in can be lost at any time.
+    const report = await this.deps.engines.run({ deep: false });
     const keys = report.checks.find((c) => c.id === "api-keys-env");
     if (keys?.status === "fail") throw new PipelineRequestError(409, `${keys.detail} ${keys.fix ?? ""}`.trim());
     if (!report.ready) throw new PipelineRequestError(409, "The engine check found problems. Fix them on the AI Engines card, then run again.");
 
-    // Before the videos are looked at: from there on nothing may wait, or two starts at
-    // once could both take the same video.
+    // Before the hold and the videos are looked at: from there on nothing may wait, or two
+    // starts at once could both take the same video.
     const editor = loadBotSettings(db, "editor").params;
     const watermark = editor.enabled && editor.watermarkPath !== null ? await watermarkProblem(editor.watermarkPath) : null;
     if (watermark !== null) throw new PipelineRequestError(409, watermark);
 
+    // Work can have been paused while the checks ran.
+    this.refuseDuringHold();
     const busy = videosWithActiveJobs(db);
     let videoIds: string[];
     if (requested === undefined) {
@@ -144,6 +158,28 @@ export class Pipeline {
     setBatchProgress(this.deps.db, id, batch.stage, "running", this.deps.now());
     this.enqueueStage(id, batch.stage);
     return this.mustGetBatch(id);
+  }
+
+  /**
+   * Resume: ends the hold once a new check finds Claude ready. Gemini may still be signed
+   * out; Claude then does its work, as whenever Gemini isn't ready. Wake the worker after it.
+   */
+  async releaseHold(): Promise<void> {
+    const { db } = this.deps;
+    const hold = loadHold(db, this.deps.now());
+    if (hold === null) return;
+    const report = await this.deps.engines.run({ deep: false });
+    if (!report.engines["claude-cli"]) {
+      const problem = report.checks.find((c) => c.status === "fail" && CLAUDE_CHECKS.has(c.id));
+      throw new PipelineRequestError(409, `Claude isn't ready, so work stays paused. ${problem?.detail ?? ""}`.trim());
+    }
+
+    const current = loadHold(db, this.deps.now());
+    // Another tab pressed Resume as well.
+    if (current === null) return;
+    if (!sameHold(hold, current)) throw new PipelineRequestError(409, "Work was paused again while the check ran. Press Resume again when you are ready.");
+    clearHold(db);
+    this.log("system", "info", null, "Work goes on.");
   }
 
   mustGetBatch(id: string): Batch {

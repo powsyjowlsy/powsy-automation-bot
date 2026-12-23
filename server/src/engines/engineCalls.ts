@@ -30,7 +30,21 @@ export class QuotaError extends Error {
   }
 }
 
-/** A failure that more tries won't fix without the user: sign-in, credits switch, missing CLI. */
+/**
+ * The engine found nobody signed in. All work waits until the user signs in again, so this is
+ * not an EngineSetupError: code that goes on without an engine must let it through.
+ */
+export class SignInLostError extends Error {
+  constructor(
+    message: string,
+    readonly engine: EngineId,
+  ) {
+    super(message);
+    this.name = "SignInLostError";
+  }
+}
+
+/** A failure that more tries won't fix without the user: credits switch, missing CLI. */
 export class EngineSetupError extends Error {
   constructor(message: string) {
     super(message);
@@ -54,6 +68,11 @@ export function claimCliCall(db: Db, batchId: string): boolean {
     .prepare("UPDATE batches SET cli_calls_used = cli_calls_used + 1 WHERE id = ? AND cli_calls_used < cli_calls_budget")
     .run(batchId);
   return Number(res.changes) === 1;
+}
+
+/** Returns the unit of a call that could do nothing, because nobody was signed in. */
+export function giveBackCliCall(db: Db, batchId: string): void {
+  db.prepare("UPDATE batches SET cli_calls_used = max(cli_calls_used - 1, 0) WHERE id = ?").run(batchId);
 }
 
 export interface CallRecord {
@@ -134,8 +153,8 @@ export function chooseEngine(assigned: EngineId, report: EngineReport): { engine
 }
 
 /**
- * Calls an engine with retries, budget and ledger. Throws BudgetExhaustedError,
- * QuotaError, EngineSetupError or EngineFailedError; returns the checked answer.
+ * Calls an engine with retries, budget and ledger. Throws BudgetExhaustedError, QuotaError,
+ * SignInLostError, EngineSetupError or EngineFailedError; returns the checked answer.
  */
 export async function callEngine<T>(deps: EngineCallDeps, ctx: CallContext, req: EngineRequest<T>): Promise<T> {
   const tool = await findEngine(deps, req.engine);
@@ -168,7 +187,7 @@ export async function callEngine<T>(deps: EngineCallDeps, ctx: CallContext, req:
     if (res.ok) return res.value;
 
     if (res.outcome === "quota") throw new QuotaError(res.message, req.engine, res.resetAt);
-    if (res.outcome === "auth") throw new EngineSetupError(res.message);
+    if (res.outcome === "auth") throw new SignInLostError(res.message, req.engine);
     if (!res.retryable || attempt >= ctx.maxRetries || req.signal?.aborted === true) {
       throw new EngineFailedError(res.message, res.outcome);
     }

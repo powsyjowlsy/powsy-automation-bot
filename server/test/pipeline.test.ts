@@ -163,7 +163,8 @@ describe("pipeline", () => {
   });
 
   it("uses Claude's frames when Gemini can't start, and stays on Claude until the next check", async () => {
-    h.agy = () => result({ exitCode: 1, stderr: "Not logged in. Run agy login." });
+    // Paid credits were switched on after the last check.
+    h.agySettings = JSON.stringify({ useG1Credits: true });
     h.claude = (call) =>
       call.args.includes("Read") ? claudeOk({ transcript: "", language: "none", onScreen: "A sink." }) : claudeOk(captionsFor(["tiktok", "instagram"]));
     const first = await load("one.mp4", "bytes-1");
@@ -174,14 +175,14 @@ describe("pipeline", () => {
     expect(h.pipeline.mustGetBatch(batch.id).state).toBe("done");
     expect(getTranscript(h.db, first)?.source).toBe("claude-frames");
     expect(getTranscript(h.db, second)?.source).toBe("claude-frames");
-    // One failed sign-in is enough: the second video doesn't try Gemini again.
-    expect(callsTo("agy").length).toBe(1);
+    // One failed start is enough: the second video doesn't try Gemini again.
+    expect(callsTo("agy")).toEqual([]);
     const logs = h.db.prepare("SELECT message FROM bot_log WHERE message LIKE 'Gemini couldn''t start%'").all();
     expect(logs.length).toBe(1);
 
     // A new engine check (here: a fresh report object) lets Gemini try again.
     h.report = readyReport(true);
-    h.agy = () => agyOk(UNDERSTOOD);
+    h.agySettings = null;
     const third = await load("three.mp4", "bytes-3");
     await h.pipeline.startBatch([third]);
     await drain();
@@ -203,12 +204,15 @@ describe("pipeline", () => {
 
   it("writes captions with Claude when the SEO bot is set to Gemini and Gemini can't start", async () => {
     saveBotSettings(h.db, "seo", { ...DEFAULT_SEO, assignedEngine: "antigravity-cli", modelHint: "gemini-pro" });
-    let n = 0;
-    // The first agy call (understanding) works; the caption call finds agy signed out.
-    h.agy = () => (n++ === 0 ? agyOk(UNDERSTOOD) : result({ exitCode: 1, stderr: "Not logged in. Run agy login." }));
+    // The first agy call (understanding) works; then paid credits are switched on.
+    h.agy = () => {
+      h.agySettings = JSON.stringify({ useG1Credits: true });
+      return agyOk(UNDERSTOOD);
+    };
     const id = await load();
     await h.pipeline.startBatch([id]);
     await drain();
+    expect(callsTo("agy")).toHaveLength(1);
     expect(getVideo(h.db, id)?.status).toBe("ready");
     const claudeCaption = callsTo("claude")[0];
     expect(claudeCaption?.stdin).toContain(UNDERSTOOD.transcript);

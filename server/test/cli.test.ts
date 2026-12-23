@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_MANAGER } from "@powsy/shared";
 import { z } from "zod";
 import { agyArgs, callEngineOnce, claudeArgs, parseResetAt, tidyMessage, type EngineRequest } from "../src/engines/cli.js";
-import { BudgetExhaustedError, EngineFailedError, EngineSetupError, QuotaError, callEngine, chooseEngine } from "../src/engines/engineCalls.js";
+import { BudgetExhaustedError, EngineFailedError, EngineSetupError, QuotaError, SignInLostError, callEngine, chooseEngine } from "../src/engines/engineCalls.js";
 import { createBatch } from "../src/pipeline/batches.js";
 import { claudeSignInDir } from "../src/config.js";
 import { childEnv, type RunOptions, type RunResult } from "../src/proc/run.js";
@@ -146,6 +146,21 @@ describe("callEngine", () => {
   it("never retries a quota error", async () => {
     h.claude = () => result({ exitCode: 1, stderr: "You've hit your limit" });
     await expect(callEngine(deps(), ctx(), req())).rejects.toBeInstanceOf(QuotaError);
+    expect(used()).toBe(1);
+  });
+
+  it.each([
+    ["claude-cli", "Not logged in. Please run /login"],
+    ["antigravity-cli", "Not logged in. Run agy login."],
+  ] as const)("says that %s was signed out, without trying again", async (engine, stderr) => {
+    h.claude = () => result({ exitCode: 1, stderr });
+    h.agy = h.claude;
+    const err: unknown = await callEngine(deps(), ctx(), req({ engine })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SignInLostError);
+    expect(err).toMatchObject({ engine });
+    // Code that goes on without an engine that can't start must not mistake this for one.
+    expect(err).not.toBeInstanceOf(EngineSetupError);
+    expect(ledger()).toEqual(["auth"]);
     expect(used()).toBe(1);
   });
 
