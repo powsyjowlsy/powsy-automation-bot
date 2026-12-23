@@ -27,7 +27,7 @@ const spotTile = (id: string | null) => {
   return spot.tile;
 };
 const says = (sim: OfficeSim) => sim.bots.filter((b) => b.bubble?.kind === "say");
-const idleBehaviour = (b: OfficeBot) => b.id === "editor" || b.id === "rvs" || b.state === "idle";
+const resting = (b: OfficeBot) => b.state === "idle" || (b.state === "done" && b.doneDot);
 
 // Worked out once: the checks below look tiles up on every step of long runs.
 const tileKey = (t: Tile) => `${t.x},${t.y}`;
@@ -47,7 +47,7 @@ function check(before: OfficeSim, after: OfficeSim, still: boolean): void {
     const chain = [b.tile, ...(b.next === null ? [] : [b.next]), ...b.path];
     if (!chain.every((t) => floorTiles.has(tileKey(t)))) problems.push(`${b.id} off the floor`);
     if (chain.some((t, i) => i > 0 && gap(t, chain[i - 1] ?? t) !== 1)) problems.push(`${b.id} jumps in its path`);
-    if (!idleBehaviour(b) && b.bubble?.kind === "say" && b.bubble.text !== BATCH_LINE) problems.push(`${b.id} chats while busy`);
+    if (!resting(b) && b.bubble?.kind === "say" && b.bubble.text !== BATCH_LINE) problems.push(`${b.id} chats while busy`);
     const moved = gap(botPosition(bot(before, b.id)), botPosition(b));
     if (!still && moved > 0.41) problems.push(`${b.id} moved ${String(moved)}`);
   }
@@ -110,16 +110,16 @@ describe("createSim", () => {
     expect(bot(sim, "loader")).toMatchObject({ mode: "lounge", spot: "sofa-left", doneDot: true, bubble: null, state: "done" });
   });
 
-  it("keeps editor and rvs in the lounge whatever their state", () => {
-    const r = run(7, { editor: "working", rvs: "done" });
-    r.play(20_000, { editor: "error", rvs: "done" });
-    for (const id of ["editor", "rvs"] as const) {
-      const b = bot(r.sim, id);
-      expect(b.spot).not.toBeNull();
-      expect(b.doneDot).toBe(false);
-      expect(b.bubble === null || b.bubble.kind === "say").toBe(true);
-    }
-    expect(bot(r.sim, "editor").state).toBe("error");
+  it("starts editor and rvs like any other bot", () => {
+    const { sim } = run(7, { editor: "working", rvs: "done" });
+    expect(bot(sim, "editor")).toMatchObject({ tile: stand("editor"), mode: "desk", spot: null, bubble: { kind: "think" } });
+    expect(bot(sim, "rvs")).toMatchObject({ mode: "lounge", spot: OFFICE_MAP.defaultSpots.rvs, doneDot: true });
+  });
+
+  it("starts the stay of a bot that is already done", () => {
+    const b = bot(run(7, { rvs: "done" }).sim, "rvs");
+    expect(b.stayUntilMs - T0).toBeGreaterThanOrEqual(8000);
+    expect(b.stayUntilMs - T0).toBeLessThan(20000);
   });
 });
 
@@ -219,6 +219,26 @@ describe("stepSim", () => {
     r.play(40_000, { seo: "warning", scheduler: "error" });
     expect(bot(r.sim, "seo")).toMatchObject({ mode: "desk", bubble: { kind: "warning" } });
     expect(bot(r.sim, "scheduler")).toMatchObject({ mode: "desk", bubble: { kind: "error" } });
+  });
+
+  it.each(["editor", "rvs"] as const)("walks the %s to its desk when working", (id) => {
+    const r = run();
+    r.play(96, { [id]: "working" });
+    expect(bot(r.sim, id)).toMatchObject({ mode: "walking", spot: null, bubble: { kind: "think" } });
+    r.play(15_000, { [id]: "working" });
+    expect(bot(r.sim, id)).toMatchObject({ mode: "desk", tile: stand(id), bubble: { kind: "think" } });
+    r.play(16, { [id]: "done" });
+    expect(bot(r.sim, id).bubble).toMatchObject({ kind: "done" });
+  });
+
+  it("starts the stay of a done bot when it gets back to the lounge", () => {
+    const r = run(7, { seo: "working" });
+    r.play(10_032, { seo: "done" });
+    expect(bot(r.sim, "seo")).toMatchObject({ doneDot: true, mode: "walking", stayUntilMs: 0 });
+    while (bot(r.sim, "seo").mode !== "lounge") r.play(16, { seo: "done" });
+    const stay = bot(r.sim, "seo").stayUntilMs - r.sim.nowMs;
+    expect(stay).toBeGreaterThanOrEqual(8000);
+    expect(stay).toBeLessThan(20000);
   });
 
   it("turns from the tile it is moving into, without snapping", () => {
@@ -336,6 +356,53 @@ describe("banter", () => {
     const after = stepSim(walking, input(T0 + 16, busy));
     expect(after.pending).toEqual([]);
     expect(after.nextPairMs).toBe(T0);
+  });
+});
+
+describe("finished bots", () => {
+  const done = Object.fromEntries(BOT_IDS.map((id) => [id, "done"])) as States;
+  const batch = { batchKey: "a" };
+
+  it.each([1, 7, 42])("chat, wander, react to a drag and keep the dot for 120 s (seed %i)", (seed) => {
+    const r = run(seed, done, batch);
+    const visited = new Map(r.sim.bots.map((b) => [b.id, new Set([b.spot])]));
+    const heard: { botId: BotId; text: string; atMs: number }[] = [];
+    for (let i = 0; i < 100; i += 1) {
+      heard.push(...r.play(1000, done, batch));
+      for (const b of r.sim.bots) visited.get(b.id)?.add(b.spot);
+    }
+    expect(heard.filter((h) => SOLO_LINES.includes(h.text)).length).toBeGreaterThan(5);
+    expect(heard.filter((h) => EXCHANGES.some(([open]) => open === h.text)).length).toBeGreaterThan(2);
+    expect([...visited.values()].every((spots) => spots.size > 1)).toBe(true);
+    const dragged = r.play(4000, done, { ...batch, dragActive: true });
+    expect(dragged.filter((h) => DROP_REACTIONS.includes(h.text))).toHaveLength(3);
+    r.play(16_000, done, batch);
+    expect(r.sim.bots.every((b) => b.doneDot && b.state === "done")).toBe(true);
+    expect(r.sim.bots.every((b) => b.bubble === null || b.bubble.kind === "say")).toBe(true);
+  });
+
+  it("goes to the desks when a new batch starts", () => {
+    const r = run(7, done, batch);
+    r.play(5000, done, batch);
+    const working = Object.fromEntries(BOT_IDS.map((id) => [id, "working"])) as States;
+    r.play(20_000, working, { batchKey: "b" });
+    for (const b of r.sim.bots) expect(b).toMatchObject({ mode: "desk", spot: null, tile: stand(b.id), doneDot: false });
+  });
+
+  it("stays quiet and still with reduced motion", () => {
+    const still = { ...batch, reducedMotion: true };
+    const r = run(7, done, still);
+    const spots = r.sim.bots.map((b) => b.spot);
+    expect(r.play(120_000, done, { ...still, dragActive: false })).toEqual([]);
+    expect(r.sim.bots.map((b) => b.spot)).toEqual(spots);
+  });
+
+  it("leaves warning and error bots at their desks", () => {
+    const states: States = { ...done, editor: "warning", rvs: "error" };
+    const r = run(7, states, batch);
+    const heard = r.play(120_000, states, batch);
+    expect(heard.some((h) => h.botId === "editor" || h.botId === "rvs")).toBe(false);
+    for (const id of ["editor", "rvs"] as const) expect(bot(r.sim, id)).toMatchObject({ mode: "desk", tile: stand(id), spot: null });
   });
 });
 

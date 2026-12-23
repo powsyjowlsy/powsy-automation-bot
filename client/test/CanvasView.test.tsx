@@ -57,8 +57,7 @@ describe("CanvasView", () => {
     expect(buttons.every((b) => b.textContent.includes("Idle"))).toBe(true);
     const usesAi = buttons.filter((b) => b.textContent.includes("Uses AI")).map((b) => b.querySelector(".bot-node-name")?.textContent);
     expect(usesAi).toEqual(["RVS Revise", "SEO Caption"]);
-    const phase5 = buttons.filter((b) => b.textContent.includes("phase 5")).map((b) => b.querySelector(".bot-node-name")?.textContent);
-    expect(phase5).toEqual(["Video Editor", "RVS Revise"]);
+    expect(buttons.some((b) => /passes clips through|runs in/i.test(b.textContent))).toBe(false);
   });
 
   it("shows live states from the current batch's events", async () => {

@@ -168,7 +168,7 @@ describe("createRenderer", () => {
     expect(dark.frame.fills.some((f) => f.blur > 0)).toBe(false);
   });
 
-  it("closes the editor and review desks only", () => {
+  it("draws the editor and review desks without a barrier", () => {
     const s = setup();
     s.renderer.draw(sim(), 0, false);
     const barrierOn = (deskX: number): boolean => {
@@ -179,8 +179,7 @@ describe("createRenderer", () => {
       }
       return false;
     };
-    expect([5, 7].map(barrierOn)).toEqual([true, true]);
-    expect([9, 13].map(barrierOn)).toEqual([false, false]);
+    expect([5, 7, 9, 13].map(barrierOn)).toEqual([false, false, false, false]);
   });
 
   it("draws bots back to front, ties in bot order", () => {

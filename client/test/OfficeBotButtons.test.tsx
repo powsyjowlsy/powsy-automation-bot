@@ -13,8 +13,8 @@ describe("OfficeBotButtons", () => {
     expect(buttons.map((b) => b.dataset["bot"])).toEqual([...BOT_IDS]);
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
       "Loader, Idle. Open Loader settings",
-      "Video Editor, Idle, runs in phase 5. Open Video Editor settings",
-      "RVS Revise, Idle, runs in phase 5. Open RVS Revise settings",
+      "Video Editor, Idle. Open Video Editor settings",
+      "RVS Revise, Idle. Open RVS Revise settings",
       "SEO Caption, Idle. Open SEO Caption settings",
       "Scheduler, Error. Open Scheduler settings",
       "Bot Manager, Idle. Open Bot Manager settings",

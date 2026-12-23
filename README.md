@@ -9,7 +9,7 @@ It runs on your own computer (Windows or macOS) and uses no paid API keys, only:
 - **FFmpeg**, for checking videos, pulling out audio and editing them. Drawing captions needs a build with the `ass` filter, and converting HDR clips one with `zscale` and `tonemap`; without them that step is skipped with a note.
 - **Claude in Chrome**, for uploading posts ("Hand to Claude").
 
-> Status: prototype, phase 5 of 5. All the stages run: upload, Loader checks, editing, review, Gemini listening, SEO captions, Scheduler, Bot Manager audit and the Hand to Claude package, with a live Bot log. Uploading to the platforms is done by Claude in Chrome.
+> Status: prototype. All the stages run: upload, Loader checks, editing, review, Gemini listening, SEO captions, Scheduler, Bot Manager audit and the Hand to Claude package, with a live Bot log. Uploading to the platforms is done by Claude in Chrome.
 
 No AI model runs on your computer. All AI work goes through your Claude Pro and Google AI Pro subscriptions.
 

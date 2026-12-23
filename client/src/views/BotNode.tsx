@@ -2,7 +2,7 @@ import { BOT_REGISTRY, type BotId, type BotState } from "@powsy/shared";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { memo, type ReactElement } from "react";
 import { BotAvatar, CheckIcon, EngineIcon, FailIcon, IdleIcon, WarnIcon, WorkingIcon } from "../icons";
-import { PHASE_5_BOTS, STATE_WORD } from "../lib/botWords";
+import { STATE_WORD } from "../lib/botWords";
 
 export type BotNodeData = {
   readonly bot: BotId;
@@ -12,8 +12,6 @@ export type BotNodeData = {
 };
 
 export type BotFlowNode = Node<BotNodeData, "bot">;
-
-export { PHASE_5_BOTS, STATE_WORD };
 
 function StateIcon({ state }: { readonly state: BotState }): ReactElement {
   switch (state) {
@@ -60,7 +58,6 @@ function BotNodeView({ data, sourcePosition = Position.Right, targetPosition = P
             <span>Uses AI</span>
           </span>
         )}
-        {PHASE_5_BOTS.has(data.bot) && <span className="bot-node-note">Runs in phase 5. Passes clips through for now.</span>}
         <span className="visually-hidden">Open {bot.name} settings</span>
       </button>
       <Handle type="source" position={sourcePosition} isConnectable={false} />

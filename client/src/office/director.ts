@@ -6,7 +6,7 @@
 import { BOT_IDS, type BotId, type BotState } from "@powsy/shared";
 import { DONE_BUBBLE, ERROR_BUBBLE, PAIR_GAP_MS, SOLO_GAP_MS, THINK_BUBBLE, WARNING_BUBBLE } from "./banter";
 import { OFFICE_MAP } from "./map";
-import { behaviour, move, spotTile } from "./movement";
+import { move, resting, spotTile } from "./movement";
 import { createDice, type Dice } from "./random";
 import { announceBatch, banter, hush, isBatchLine, reactToDrop, type Talk } from "./talk";
 import type { Bubble, OfficeBot, OfficeSim, SimInput } from "./types";
@@ -22,7 +22,7 @@ const LOADER_RETURN_MS = 6000;
 
 /** The bubble a bot's state calls for. "Done" shows only while it is still at its desk. */
 function stateBubble(bot: OfficeBot): Bubble | null {
-  switch (behaviour(bot)) {
+  switch (bot.state) {
     case "working":
       return THINK_BUBBLE;
     case "warning":
@@ -39,15 +39,15 @@ function stateBubble(bot: OfficeBot): Bubble | null {
 function bubbleFor(bot: OfficeBot, input: SimInput): Bubble | null {
   const current = bot.bubble;
   const running = current?.kind === "say" && current.untilMs > input.nowMs && !input.reducedMotion;
-  if (running && (isBatchLine(current) || behaviour(bot) === "idle")) return current;
+  if (running && (isBatchLine(current) || resting(bot))) return current;
   return stateBubble(bot);
 }
 
 function createBot(id: BotId, input: SimInput, dice: Dice): OfficeBot {
   const state = input.states[id];
-  const acts = behaviour({ id, state });
   // Done bots start in the lounge, so opening the office does not replay the celebration.
-  const spot = acts === "idle" || acts === "done" ? OFFICE_MAP.defaultSpots[id] : null;
+  const offDuty = state === "idle" || state === "done";
+  const spot = offDuty ? OFFICE_MAP.defaultSpots[id] : null;
   const desk = OFFICE_MAP.stands[id].tile;
   const bot: OfficeBot = {
     id,
@@ -58,9 +58,9 @@ function createBot(id: BotId, input: SimInput, dice: Dice): OfficeBot {
     mode: spot === null ? "desk" : "lounge",
     state,
     spot,
-    stayUntilMs: acts === "idle" ? input.nowMs + dice.between(STAY_MS.min, STAY_MS.max) : 0,
+    stayUntilMs: offDuty ? input.nowMs + dice.between(STAY_MS.min, STAY_MS.max) : 0,
     doneAtMs: null,
-    doneDot: acts === "done",
+    doneDot: state === "done",
     bubble: null,
     lastLine: null,
   };
@@ -85,16 +85,12 @@ export function createSim(seed: number, input: SimInput): OfficeSim {
 }
 
 function changeState(bot: OfficeBot, state: BotState, nowMs: number, newBatch: boolean): OfficeBot {
-  const changed = { ...bot, state };
-  const acts = behaviour(changed);
   // A whole batch can pass while the tab is hidden: its bots are done again, not still.
-  const doneAgain = newBatch && acts === "done";
+  const doneAgain = newBatch && state === "done";
   if (bot.state === state && !doneAgain) return bot;
-  // Phase 5 bots always act idle: nothing else about them changes.
-  if (acts === behaviour(bot) && !doneAgain) return changed;
-  const reset = { ...changed, doneAtMs: acts === "done" ? nowMs : null, doneDot: false };
-  // Work calls it to the desk; going idle is handled with the other idle bots.
-  return acts === "idle" ? reset : { ...reset, spot: null, stayUntilMs: 0 };
+  const reset = { ...bot, state, doneAtMs: state === "done" ? nowMs : null, doneDot: false };
+  // Work calls it to the desk; going idle is handled with the other resting bots.
+  return state === "idle" ? reset : { ...reset, spot: null, stayUntilMs: 0 };
 }
 
 /** A spot nobody else holds and that is not the one it is on. */
@@ -106,24 +102,22 @@ function freeSpot(bot: OfficeBot, bots: readonly OfficeBot[], dice: Dice): strin
 /** Gives the bot its spot (or takes it away) before it moves. `held` keeps the Loader at its desk. */
 function decide(bot: OfficeBot, bots: readonly OfficeBot[], input: SimInput, held: boolean, dice: Dice): OfficeBot {
   const goTo = (spot: string | null): OfficeBot => ({ ...bot, spot, stayUntilMs: 0 });
-  const acts = behaviour(bot);
-  // The dot means it has been done for a while and is resting, so a file drag calls it too.
-  if (held && (acts === "idle" || (acts === "done" && bot.doneDot))) return bot.spot === null ? bot : goTo(null);
-  if (acts === "done") {
-    const waited = bot.doneDot || (bot.doneAtMs !== null && input.nowMs >= bot.doneAtMs + DONE_STAY_MS);
-    const rested = bot.spot === null && waited;
-    return rested ? { ...goTo(freeSpot(bot, bots, dice)), doneDot: true } : bot;
+  if (held && resting(bot)) return bot.spot === null ? bot : goTo(null);
+  // Just finished: it stays at the desk for a while, then goes back with the dot.
+  if (bot.state === "done" && !bot.doneDot) {
+    const waited = bot.doneAtMs !== null && input.nowMs >= bot.doneAtMs + DONE_STAY_MS;
+    return bot.spot === null && waited ? { ...goTo(freeSpot(bot, bots, dice)), doneDot: true } : bot;
   }
-  if (acts !== "idle") return bot;
+  if (!resting(bot)) return bot;
   if (bot.spot === null) return goTo(freeSpot(bot, bots, dice));
   const bored = !input.reducedMotion && bot.mode === "lounge" && bot.stayUntilMs > 0 && input.nowMs >= bot.stayUntilMs;
   return bored ? goTo(freeSpot(bot, bots, dice)) : bot;
 }
 
-/** Starts the clock on a stay once an idle bot has arrived. */
+/** Starts the clock on a stay once a resting bot has arrived. */
 function settle(bot: OfficeBot, input: SimInput, dice: Dice): OfficeBot {
   if (input.reducedMotion) return { ...bot, stayUntilMs: 0 };
-  const arrived = behaviour(bot) === "idle" && bot.mode === "lounge" && bot.stayUntilMs === 0;
+  const arrived = resting(bot) && bot.mode === "lounge" && bot.stayUntilMs === 0;
   return arrived ? { ...bot, stayUntilMs: input.nowMs + dice.between(STAY_MS.min, STAY_MS.max) } : bot;
 }
 
