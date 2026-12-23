@@ -19,6 +19,8 @@ const REMOVED_VARS: ReadonlySet<string> = new Set([
 ]);
 /** Claude Code has one of these per cloud provider, and adds new ones. */
 const REMOVED_PREFIX = "CLAUDE_CODE_USE_";
+/** The same list as shell patterns, for a window that doesn't get its variables from the app. */
+export const REMOVED_VAR_PATTERNS: readonly string[] = [...REMOVED_VARS, `${REMOVED_PREFIX}*`];
 
 declare const cleaned: unique symbol;
 /** Variables that went through `childEnv`. Nothing else can be given to a child process. */
@@ -161,9 +163,13 @@ class CappedBuffer {
 
 const CLAUDE_PROGRAM = /^claude(\.(exe|com))?$/i;
 
+export function isClaudeProgram(command: string): boolean {
+  return CLAUDE_PROGRAM.test(path.basename(command));
+}
+
 /** Claude without the app's folder would use the sign-in of the user's other work. */
-function isClaudeWithoutFolder(command: string, env: ChildEnv): boolean {
-  return CLAUDE_PROGRAM.test(path.basename(command)) && (env["CLAUDE_CONFIG_DIR"] ?? "").length === 0;
+export function assertClaudeFolder(env: ChildEnv): void {
+  if ((env["CLAUDE_CONFIG_DIR"] ?? "").length === 0) throw new Error("Claude can only be started with the app's own folder.");
 }
 
 /**
@@ -178,10 +184,8 @@ export function runProcess(command: string, options: RunOptions): Promise<RunRes
       return;
     }
     const env = options.env ?? childEnv(process.env);
-    if (isClaudeWithoutFolder(command, env)) {
-      reject(new Error("Claude can only be started with the app's own folder."));
-      return;
-    }
+    // A throw in here rejects the promise.
+    if (isClaudeProgram(command)) assertClaudeFolder(env);
 
     const max = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
     const stdout = new CappedBuffer(max);
