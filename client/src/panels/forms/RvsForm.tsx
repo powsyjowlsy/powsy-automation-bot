@@ -7,7 +7,7 @@ export function RvsForm({ form }: { readonly form: FormApi }): ReactElement {
   return (
     <div className="form-grid">
       <CheckField form={form} path="enabled" label="Review edits" hint="Off passes clips through without a review." className="span-2" />
-      <SegmentedField form={form} path="assignedEngine" label="Engine" options={ENGINE_CHOICES} hint="Each review uses one AI call from the batch budget." />
+      <SegmentedField form={form} path="assignedEngine" label="Engine" options={ENGINE_CHOICES} hint="Each review uses one AI call from the batch budget. Claude looks at still frames; Gemini watches the clip." />
       <SegmentedField
         form={form}
         path="strictness"
@@ -23,6 +23,7 @@ export function RvsForm({ form }: { readonly form: FormApi }): ReactElement {
         form={form}
         path="maxRevisionLoops"
         label="Re-edits per clip"
+        hint="Each re-edit is reviewed again, which uses one more AI call."
         options={[0, 1, 2, 3].map((n) => ({ value: n, label: String(n) }))}
       />
       <CheckField form={form} path="checkHookFirst3Sec" label="Check the hook in the first 3 seconds" />

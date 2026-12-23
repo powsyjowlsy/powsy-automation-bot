@@ -115,6 +115,8 @@ function audit(over: Partial<AuditInput> = {}): ReturnType<typeof auditBatch> {
       { videoId: "v3", platform: "tiktok", scheduledAtUtc: new Date(LATER.getTime() + 7200_000) },
     ],
     missingFiles: new Set(),
+    edits: [],
+    rvsStrictness: "advisory",
     cliCallsUsed: 6,
     cliCallsBudget: 40,
     ...over,

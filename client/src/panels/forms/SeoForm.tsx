@@ -7,7 +7,7 @@ import { ENGINE_CHOICES } from "./engineOptions";
 export function SeoForm({ form }: { readonly form: FormApi }): ReactElement {
   return (
     <div className="form-grid">
-      <SegmentedField form={form} path="assignedEngine" label="Caption engine" options={ENGINE_CHOICES} hint="A normal video uses 2 AI calls: Gemini watches it, Claude writes the captions." />
+      <SegmentedField form={form} path="assignedEngine" label="Caption engine" options={ENGINE_CHOICES} hint="Captions use 2 AI calls per video: Gemini watches it, Claude writes the captions." />
       <SegmentedField
         form={form}
         path="language"

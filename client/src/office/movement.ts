@@ -1,6 +1,4 @@
 // Where a bot is heading and how it gets there, one tile at a time.
-import type { BotState } from "@powsy/shared";
-import { PHASE_5_BOTS } from "../lib/botWords";
 import { OFFICE_MAP, type Tile } from "./map";
 import { findPath } from "./path";
 import type { OfficeBot, OfficeMode } from "./types";
@@ -8,9 +6,9 @@ import type { OfficeBot, OfficeMode } from "./types";
 const WALK_TILES_PER_S = 2;
 const RUSH_TILES_PER_S = 4;
 
-/** What a bot acts out. The two phase 5 bots stay in the lounge whatever their state says. */
-export function behaviour(bot: Pick<OfficeBot, "id" | "state">): BotState {
-  return PHASE_5_BOTS.has(bot.id) ? "idle" : bot.state;
+/** Off duty: idle, or done and back from its desk. Only resting bots chat and wander. */
+export function resting(bot: Pick<OfficeBot, "state" | "doneDot">): boolean {
+  return bot.state === "idle" || (bot.state === "done" && bot.doneDot);
 }
 
 export function spotTile(spotId: string): Tile | undefined {

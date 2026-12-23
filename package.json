@@ -20,6 +20,7 @@
     "start": "npm run start --workspace server",
     "typecheck": "npm run build:shared && npm run typecheck --workspaces",
     "lint": "eslint .",
+    "check:media": "npm run build:shared && npm run check:media --workspace server",
     "test": "npm run build:shared && npm run test --workspaces --if-present",
     "check": "npm run typecheck && npm run lint && npm run test"
   },

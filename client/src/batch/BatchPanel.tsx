@@ -46,7 +46,7 @@ function RunActions(): ReactElement {
         </button>
       </div>
       <p className="field-hint">
-        {n === 0 ? "Run everything takes every waiting video. Tick videos in the list to run only those. " : ""}A video usually takes 2 AI calls: Gemini watches it (about 1 to 3 minutes for a one-minute clip), then Claude writes the captions (about 10 seconds).
+        {n === 0 ? "Run everything takes every waiting video. Tick videos in the list to run only those. " : ""}A video usually takes 3 AI calls: Gemini watches it (about 1 to 3 minutes for a one-minute clip), Claude reviews the edit, and Claude writes the captions.
       </p>
     </div>
   );

@@ -14,6 +14,8 @@ export interface StageStep {
 
 const LABEL: Readonly<Record<BatchStage, string>> = {
   loader: BOT_REGISTRY.loader.name,
+  editor: BOT_REGISTRY.editor.name,
+  rvs: BOT_REGISTRY.rvs.name,
   seo: BOT_REGISTRY.seo.name,
   scheduler: BOT_REGISTRY.scheduler.name,
   manager: BOT_REGISTRY.manager.name,

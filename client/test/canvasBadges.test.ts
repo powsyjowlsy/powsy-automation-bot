@@ -1,4 +1,4 @@
-import { BOT_IDS, type BatchState, type BatchStage, type BotId, type VideoStatus } from "@powsy/shared";
+import { BOT_IDS, type BatchState, type BatchStage, type BotId, type VideoEditSummary, type VideoStatus } from "@powsy/shared";
 import { describe, expect, it } from "vitest";
 import { canvasBadges, countFindings } from "../src/lib/canvasBadges";
 import { finding, makeBatch } from "./batchFixtures";
@@ -74,10 +74,52 @@ describe("canvasBadges", () => {
     expect(canvasBadges(at("scheduler"), captioned).seo).toBe("3 captioned");
   });
 
-  it("never badges the editor or RVS", () => {
+  it("gives the editor and RVS nothing without any edit data", () => {
     const badges = canvasBadges(at("finished", "done"), videos);
     expect(badges.editor).toBeNull();
     expect(badges.rvs).toBeNull();
+  });
+
+  type Outcome = VideoEditSummary["outcome"];
+  const edited = (id: string, outcome: Outcome, over: Partial<VideoEditSummary> = {}, status: VideoStatus = "ready") => ({
+    ...video(id, status),
+    edit: { attempt: 1, mode: "edit", state: outcome === "passed" || outcome === "off" ? "passed" : "failed", outcome, ...over } satisfies VideoEditSummary,
+  });
+
+  it.each<[BatchStage, string | null, string | null]>([
+    ["editor", null, null],
+    ["rvs", "1 edited", null],
+    ["seo", "1 edited", "1 passed"],
+  ])("badges the editor and RVS once the batch is past them (%s)", (stage, editor, rvs) => {
+    const badges = canvasBadges(at(stage), [edited("a", "passed")]);
+    expect(badges.editor).toBe(editor);
+    expect(badges.rvs).toBe(rvs);
+  });
+
+  it("counts edited clips of this batch's videos that did not fail", () => {
+    const own = [edited("a", "passed"), edited("b", "passed"), edited("c", null, {}, "failed"), edited("other", "passed"), video("e", "processing")];
+    const badges = canvasBadges(at("finished", "done"), own);
+    expect(badges.editor).toBe("2 edited");
+    expect(badges.rvs).toBe("2 passed");
+  });
+
+  it("says Unchanged when no clip was edited", () => {
+    const badges = canvasBadges(at("finished", "done"), [edited("a", "off", { mode: "original" }), edited("b", "off", { mode: "original" })]);
+    expect(badges.editor).toBe("Unchanged");
+    expect(badges.rvs).toBe("Not reviewed");
+  });
+
+  it("counts failed and unreviewed clips as to check", () => {
+    const badges = canvasBadges(at("seo"), [edited("a", "failed"), edited("b", "unreviewed"), edited("c", "passed")]);
+    expect(badges.rvs).toBe("2 to check");
+  });
+
+  it("counts a clip whose re-edit failed as to check", () => {
+    expect(canvasBadges(at("seo"), [edited("a", null, { attempt: 2 })]).rvs).toBe("1 to check");
+  });
+
+  it("counts passed clips when only some reviews were off", () => {
+    expect(canvasBadges(at("seo"), [edited("a", "passed"), edited("b", "off")]).rvs).toBe("1 passed");
   });
 
   it.each([

@@ -71,12 +71,12 @@ export const BOT_REGISTRY: BotRegistry = {
     usesEngine: false,
     schema: LoaderParamsSchema,
     defaults: DEFAULT_LOADER,
-    retiredKeys: [],
+    retiredKeys: ["targetAspectRatio"],
   },
   editor: {
     id: "editor",
     name: "Video Editor",
-    summary: "Trims silences, evens out loudness and sizes each clip with FFmpeg.",
+    summary: "Cuts quiet parts, sizes each clip and evens out the loudness with FFmpeg.",
     usesEngine: false,
     schema: EditorParamsSchema,
     defaults: DEFAULT_EDITOR,
@@ -85,7 +85,7 @@ export const BOT_REGISTRY: BotRegistry = {
   rvs: {
     id: "rvs",
     name: "RVS Revise",
-    summary: "Reviews each edit and sends it back for another pass when needed.",
+    summary: "Reviews each edit and sends it back for another pass when a change would help.",
     usesEngine: true,
     schema: RvsParamsSchema,
     defaults: DEFAULT_RVS,

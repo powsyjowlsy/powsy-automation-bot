@@ -20,6 +20,11 @@ describe("BatchPanel", () => {
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run selected" }).disabled).toBe(true);
   });
 
+  it("says what a video usually costs", () => {
+    render(<BatchPanel />);
+    expect(screen.getByText(/A video usually takes 3 AI calls: Gemini watches it \(about 1 to 3 minutes for a one-minute clip\), Claude reviews the edit, and Claude writes the captions\./)).toBeTruthy();
+  });
+
   it("runs only the ticked videos", () => {
     appStore.setState({ selectedVideoIds: ["v1", "v2"] });
     render(<BatchPanel />);
@@ -43,8 +48,8 @@ describe("BatchPanel", () => {
     appStore.setState({ batch: makeBatch({ stage: "scheduler", cliCallsUsed: 2 }) });
     render(<BatchPanel />);
     const stages = within(screen.getByRole("list", { name: "Batch stages" })).getAllByRole("listitem");
-    expect(stages.map((s) => s.textContent)).toEqual(["LoaderDone", "SEO CaptionDone", "SchedulerRunning", "Bot ManagerNot started", "FinishedNot started"]);
-    expect(stages[2]?.getAttribute("aria-current")).toBe("step");
+    expect(stages.map((s) => s.textContent)).toEqual(["LoaderDone", "Video EditorDone", "RVS ReviseDone", "SEO CaptionDone", "SchedulerRunning", "Bot ManagerNot started", "FinishedNot started"]);
+    expect(stages[4]?.getAttribute("aria-current")).toBe("step");
     expect(screen.getByRole("meter", { name: "AI calls used" }).getAttribute("aria-valuetext")).toBe("2 of 40");
     expect(screen.queryByRole("button", { name: /Continue/ })).toBeNull();
   });
@@ -52,7 +57,7 @@ describe("BatchPanel", () => {
   it("shows Continue only while waiting, and it calls the store (AC-6)", () => {
     appStore.setState({ batch: makeBatch({ state: "waiting", stage: "seo", executionMode: "step-by-step" }) });
     render(<BatchPanel />);
-    expect(screen.getByText("Step-by-step mode: Loader is done. Press Continue to start SEO Caption.")).toBeTruthy();
+    expect(screen.getByText("Step-by-step mode: RVS Revise is done. Press Continue to start SEO Caption.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Continue to SEO Caption" }));
     expect(continueBatch).toHaveBeenCalledTimes(1);
   });
@@ -61,7 +66,7 @@ describe("BatchPanel", () => {
     appStore.setState({ batch: makeBatch({ state: "failed", note: "The AI call budget ran out." }) });
     render(<BatchPanel />);
     expect(screen.getByText("The AI call budget ran out.")).toBeTruthy();
-    expect(within(screen.getByRole("list", { name: "Batch stages" })).getAllByRole("listitem")[1]?.textContent).toBe("SEO CaptionStopped");
+    expect(within(screen.getByRole("list", { name: "Batch stages" })).getAllByRole("listitem")[3]?.textContent).toBe("SEO CaptionStopped");
   });
 
   it("keeps Hand to Claude closed when the audit has a blocking finding (AC-10)", () => {

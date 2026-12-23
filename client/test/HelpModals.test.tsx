@@ -35,12 +35,12 @@ describe("help modals", () => {
     expect(items()).toEqual([
       "Drop your videos anywhere on the page, or press Choose videos in the Videos card. MP4, MOV and WebM work by default.",
       "Open a bot to change its settings: click it in the Office or the Canvas, or use its button in the bot list.",
-      "Press Run everything. The Loader checks each video, Gemini watches and listens to it, Claude writes the captions, the Scheduler picks the times, and the Bot Manager checks everything.",
+      "Press Run everything. The Loader checks each video, the Video Editor cuts quiet parts and fits it to 9:16, RVS Revise reviews the edit, Gemini watches and listens to the video, Claude writes the captions, the Scheduler picks the times, and the Bot Manager checks everything.",
       "Watch the bots work in the Office or the Canvas, and follow each step in the Bot log.",
       "When the batch is done and the audit passes, press Hand to Claude. Copy the prompt into Claude in Chrome; it uploads and schedules each post and asks you before any sign-in, payment or new terms.",
       "After Claude has uploaded them, press Mark as handed so the posts aren't offered again.",
     ]);
-    expect(screen.getByText("A video usually takes 2 AI calls on your subscriptions. The Bot Manager stops a batch at its AI call budget (40 by default).")).toBeTruthy();
+    expect(screen.getByText("A video usually takes 3 AI calls on your subscriptions, plus one for each re-edit. The Bot Manager stops a batch at its AI call budget (40 by default). Your original videos are never changed.")).toBeTruthy();
   });
 
   it("Setup guide lists the steps, with commands as code", () => {

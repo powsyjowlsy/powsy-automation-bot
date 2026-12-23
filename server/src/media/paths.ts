@@ -26,6 +26,7 @@ export interface MediaDirs {
   readonly incoming: string;
   readonly audio: string;
   readonly work: string;
+  readonly edited: string;
 }
 
 export function mediaDirs(dataDir: string, stagingDir: string): MediaDirs {
@@ -35,6 +36,7 @@ export function mediaDirs(dataDir: string, stagingDir: string): MediaDirs {
     incoming: path.join(staging, ".incoming"),
     audio: resolveInside(dataDir, "audio"),
     work: resolveInside(dataDir, "work"),
+    edited: resolveInside(dataDir, "edited"),
   };
 }
 

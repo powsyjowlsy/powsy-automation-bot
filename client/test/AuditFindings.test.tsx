@@ -28,6 +28,7 @@ describe("AuditFindings", () => {
           status: "ready",
           createdAt: "2026-12-21T10:00:00.000Z",
           note: null,
+          edit: null,
         },
       ],
     });

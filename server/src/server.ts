@@ -3,12 +3,14 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
-import { BOT_IDS, BOT_REGISTRY, BotIdSchema, RunBatchRequestSchema, VideoNoteSchema } from "@powsy/shared";
+import { BOT_IDS, BOT_REGISTRY, BotIdSchema, RunBatchRequestSchema, VideoEditSummarySchema, VideoNoteSchema } from "@powsy/shared";
 import { z } from "zod";
 import { appendLog, recentLogs } from "./db/botLog.js";
 import type { Db } from "./db/database.js";
 import type { EngineMonitor } from "./engines/detect.js";
 import { streamLog, type StreamOptions } from "./events/sse.js";
+import { sendClip } from "./media/clipRoute.js";
+import { editSummaries, editsForVideo, toVideoEdit } from "./media/edits.js";
 import { ingestUpload } from "./media/upload.js";
 import type { Runner } from "./media/probe.js";
 import { captionsFor, getTranscript, getVideo, listVideos, setVideoNote } from "./media/videos.js";
@@ -46,6 +48,9 @@ export interface ServerDeps {
 const EngineCheckSchema = z.strictObject({ deep: z.boolean().optional() });
 const BotParamsSchema = z.object({ id: BotIdSchema });
 const IdParamsSchema = z.object({ id: z.string().regex(/^[A-Za-z0-9-]{1,64}$/) });
+const ClipParamsSchema = z.object({ id: IdParamsSchema.shape.id, editId: IdParamsSchema.shape.id });
+/** How many of a video's edits its detail lists. */
+const EDITS_SHOWN = 20;
 const LogQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) });
 const UploadQuerySchema = z.object({ name: z.string().min(1).max(1024) });
 
@@ -154,21 +159,32 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return reply.code(result.status).send({ error: result.error, ...(result.videoId ? { videoId: result.videoId } : {}) });
     }
     appendLog(deps.db, { bot: "loader", level: "info", kind: "queued", message: `${result.video.originalName} loaded.`, videoId: result.video.id });
-    return reply.code(201).send(result.video);
+    return reply.code(201).send({ ...result.video, edit: null });
   });
 
-  app.get("/api/videos", () => ({ videos: listVideos(deps.db) }));
+  app.get("/api/videos", () => {
+    const edits = editSummaries(deps.db);
+    return { videos: listVideos(deps.db).map((v) => ({ ...v, edit: edits.get(v.id) ?? null })) };
+  });
 
   app.get("/api/videos/:id", async (req, reply) => {
     const params = IdParamsSchema.safeParse(req.params);
     const video = params.success ? getVideo(deps.db, params.data.id) : null;
     if (video === null) return reply.code(404).send({ error: "No such video." });
+    const edits = editsForVideo(deps.db, video.id, EDITS_SHOWN).map(toVideoEdit);
+    const newest = edits[0];
     return {
-      video,
+      video: { ...video, edit: newest === undefined ? null : VideoEditSummarySchema.parse(newest) },
+      edits,
       transcript: getTranscript(deps.db, video.id),
       captions: captionsFor(deps.db, video.id),
       posts: postsForVideos(deps.db, [video.id]),
     };
+  });
+
+  app.get("/api/videos/:id/edits/:editId/clip", async (req, reply) => {
+    const params = ClipParamsSchema.safeParse(req.params);
+    return sendClip(deps, params.success ? { videoId: params.data.id, editId: params.data.editId } : null, req, reply);
   });
 
   app.put("/api/videos/:id/note", async (req, reply) => {

@@ -23,22 +23,22 @@ const statuses = (b: Batch): string[] => stageSteps(b).map((s) => s.status);
 
 describe("stageSteps", () => {
   it("lists every batch stage in order with its label", () => {
-    expect(stageSteps(batch("loader", "running")).map((s) => s.label)).toEqual(["Loader", "SEO Caption", "Scheduler", "Bot Manager", "Finished"]);
+    expect(stageSteps(batch("loader", "running")).map((s) => s.label)).toEqual(["Loader", "Video Editor", "RVS Revise", "SEO Caption", "Scheduler", "Bot Manager", "Finished"]);
   });
 
   it("marks earlier stages done and the current one running", () => {
-    expect(statuses(batch("scheduler", "running"))).toEqual(["done", "done", "current", "todo", "todo"]);
+    expect(statuses(batch("scheduler", "running"))).toEqual(["done", "done", "done", "done", "current", "todo", "todo"]);
   });
 
   it("marks the next stage as waiting for Continue in step-by-step mode", () => {
-    expect(statuses(batch("seo", "waiting"))).toEqual(["done", "waiting", "todo", "todo", "todo"]);
+    expect(statuses(batch("seo", "waiting"))).toEqual(["done", "done", "done", "waiting", "todo", "todo", "todo"]);
   });
 
   it("marks the stage that stopped as failed", () => {
-    expect(statuses(batch("seo", "failed"))).toEqual(["done", "failed", "todo", "todo", "todo"]);
+    expect(statuses(batch("seo", "failed"))).toEqual(["done", "done", "done", "failed", "todo", "todo", "todo"]);
   });
 
   it("marks every stage done when the batch is done", () => {
-    expect(statuses(batch("finished", "done"))).toEqual(["done", "done", "done", "done", "done"]);
+    expect(statuses(batch("finished", "done"))).toEqual(["done", "done", "done", "done", "done", "done", "done"]);
   });
 });

@@ -2,7 +2,7 @@
 // These change the working copy of the bots and pending lines that one step owns.
 import type { BotId } from "@powsy/shared";
 import { BATCH_LINE, BUBBLE_MS, DROP_REACTIONS, DROP_SPEAKERS, EXCHANGES, MAX_SAY, PAIR_GAP_MS, SOLO_GAP_MS, SOLO_LINES } from "./banter";
-import { behaviour } from "./movement";
+import { resting } from "./movement";
 import type { Dice } from "./random";
 import type { Bubble, OfficeBot, PendingLine } from "./types";
 
@@ -31,9 +31,9 @@ function heard(talk: Talk): Set<string | null> {
   return new Set(talk.bots.map((b) => b.lastLine));
 }
 
-/** Idle, silent and with no line waiting. */
+/** Resting, silent and with no line waiting. */
 function free(talk: Talk): OfficeBot[] {
-  return talk.bots.filter((b) => behaviour(b) === "idle" && b.bubble === null && !talk.pending.some((p) => p.botId === b.id));
+  return talk.bots.filter((b) => resting(b) && b.bubble === null && !talk.pending.some((p) => p.botId === b.id));
 }
 
 export function hush(talk: Talk): void {
@@ -41,7 +41,7 @@ export function hush(talk: Talk): void {
   talk.pending = [];
 }
 
-/** A file drag cuts the chatter: up to three idle bots react, each with its own line. */
+/** A file drag cuts the chatter: up to three resting bots react, each with its own line. */
 export function reactToDrop(talk: Talk, nowMs: number, dice: Dice): void {
   talk.bots = talk.bots.map((b) => (b.bubble?.kind === "say" && !isBatchLine(b.bubble) ? { ...b, bubble: null } : b));
   talk.pending = [];
@@ -72,7 +72,7 @@ function deliverPending(talk: Talk, nowMs: number): void {
   const waiting: PendingLine[] = [];
   for (const line of talk.pending) {
     const bot = talk.bots.find((b) => b.id === line.botId);
-    if (bot === undefined || behaviour(bot) !== "idle") continue;
+    if (bot === undefined || !resting(bot)) continue;
     if (line.atMs <= nowMs && bot.bubble === null && sayCount(talk) < MAX_SAY) say(talk, line.botId, line.text, nowMs);
     else waiting.push(line);
   }

@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { Readable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_LOADER, DEFAULT_MANAGER, DEFAULT_POSTING, DEFAULT_SEO, type Batch, type PipelineEvent } from "@powsy/shared";
+import { BATCH_STAGES, DEFAULT_LOADER, DEFAULT_MANAGER, DEFAULT_POSTING, DEFAULT_SEO, type Batch, type PipelineEvent } from "@powsy/shared";
 import { appendLog, eventsAfter } from "../src/db/botLog.js";
+import { editsForVideo, finalEdit } from "../src/media/edits.js";
 import { resolveInside } from "../src/media/paths.js";
 import { ingestUpload } from "../src/media/upload.js";
 import { captionsFor as storedCaptions, getTranscript, getVideo, setVideoStatus } from "../src/media/videos.js";
@@ -18,8 +19,9 @@ import { Worker } from "../src/pipeline/worker.js";
 import { TOKEN_HEADER } from "../src/security/localGuard.js";
 import { buildServer } from "../src/server.js";
 import { saveAppSettings } from "../src/settings/appSettings.js";
-import { saveBotSettings } from "../src/settings/botSettings.js";
-import { UNDERSTOOD, agyOk, captionsFor, claudeOk, createHarness, readyReport, result, type Harness } from "./harness.js";
+import { loadBotSettings, saveBotSettings } from "../src/settings/botSettings.js";
+import { MIGRATIONS, runMigrations } from "../src/db/migrations.js";
+import { UNDERSTOOD, agyOk, captionsFor, claudeOk, createHarness, isReview, readyReport, result, type Harness } from "./harness.js";
 
 let h: Harness;
 
@@ -52,7 +54,8 @@ async function drain(): Promise<Batch["state"]> {
   return "done";
 }
 
-const callsTo = (bin: string) => h.calls.filter((c) => c.command === `/bin/${bin}`);
+/** Calls to a program, apart from RVS Revise's review of each clip. */
+const callsTo = (bin: string) => h.calls.filter((c) => c.command === `/bin/${bin}` && !isReview(c));
 
 describe("pipeline", () => {
   it("runs a video end to end: audio, Gemini listening, captions, slots, audit, handoff", async () => {
@@ -62,7 +65,7 @@ describe("pipeline", () => {
     await drain();
 
     const batch = h.pipeline.mustGetBatch(started.id);
-    expect(batch).toMatchObject({ state: "done", stage: "finished", cliCallsUsed: 2 });
+    expect(batch).toMatchObject({ state: "done", stage: "finished", cliCallsUsed: 3 });
     expect(batch.audit?.ok).toBe(true);
 
     const video = getVideo(h.db, id);
@@ -92,13 +95,22 @@ describe("pipeline", () => {
 
     const payload = h.pipeline.handoff(batch.id);
     expect(payload.posts.map((p) => p.scheduleAtLocal)).toEqual(["2026-12-21 12:00", "2026-12-21 12:10"]);
-    expect(payload.promptText).toContain(video?.storedPath ?? "missing");
+    expect(payload.promptText).toContain(path.join(h.dataDir, "edited", `${id}-1.mp4`));
     expect(h.pipeline.markHanded(batch.id)).toBe(2);
     expect(() => h.pipeline.handoff(batch.id)).toThrow(/Nothing is left/);
-    expect(h.db.prepare("SELECT count(*) AS n FROM cli_calls").get()?.["n"]).toBe(2);
-    // The phase-5 bots pass clips through: their lines are notes, not work in progress.
-    const kinds = eventsAfter(h.db, 0, 500).filter((e) => e.bot === "editor" || e.bot === "rvs").map((e) => e.kind);
-    expect(kinds).toEqual(["note", "note"]);
+    expect(h.db.prepare("SELECT count(*) AS n FROM cli_calls").get()?.["n"]).toBe(3);
+    // The clip is edited and reviewed once. Each leaves a finished step in the log.
+    expect(h.calls.filter(isReview)).toHaveLength(1);
+    const own = eventsAfter(h.db, 0, 500).filter((e) => e.bot === "editor" || e.bot === "rvs");
+    expect(own.map((e) => `${e.bot}:${e.kind}:${e.message}`)).toEqual([
+      "editor:queued:Queued.",
+      "editor:started:Editing clip.mp4.",
+      "editor:done:Edited: 0:13, no cuts.",
+      "rvs:queued:Queued.",
+      "rvs:started:Reviewing clip.mp4.",
+      "rvs:done:Review passed.",
+    ]);
+    expect(editsForVideo(h.db, id, 20)).toMatchObject([{ batchId: batch.id, attempt: 1, state: "passed", outputPath: path.join(h.dataDir, "edited", `${id}-1.mp4`), plan: { mode: "edit", sourceDurationMs: 12_500 }, review: { outcome: "passed", engine: "claude-cli" } }]);
   });
 
   it("marks as handed only the posts Hand to Claude lists", async () => {
@@ -273,16 +285,30 @@ describe("pipeline", () => {
     expect(getVideo(h.db, id)?.status).toBe("failed");
   });
 
-  it("waits for Continue between stages in step-by-step mode", async () => {
+  it("passes all 7 stages in order when running everything", async () => {
+    const id = await load();
+    const batch = await h.pipeline.startBatch([id]);
+    const seen = [batch.stage];
+    const worker = new Worker({ db: h.db, pipeline: h.pipeline, now: () => h.clock });
+    while (await worker.runOnce()) {
+      const stage = h.pipeline.mustGetBatch(batch.id).stage;
+      if (stage !== seen.at(-1)) seen.push(stage);
+    }
+    expect(seen).toEqual([...BATCH_STAGES]);
+  });
+
+  it("waits for Continue between all 7 stages in step-by-step mode", async () => {
     saveBotSettings(h.db, "manager", { ...DEFAULT_MANAGER, executionMode: "step-by-step" });
     const id = await load();
     const batch = await h.pipeline.startBatch([id]);
+    for (const stage of ["editor", "rvs", "seo", "scheduler", "manager"] as const) {
+      await drain();
+      expect(h.pipeline.mustGetBatch(batch.id)).toMatchObject({ state: "waiting", stage });
+      if (stage !== "scheduler" && stage !== "manager") expect(callsTo("agy")).toEqual([]);
+      h.pipeline.continueBatch(batch.id);
+    }
     await drain();
-    expect(h.pipeline.mustGetBatch(batch.id)).toMatchObject({ state: "waiting", stage: "seo" });
-    expect(callsTo("agy")).toEqual([]);
-    h.pipeline.continueBatch(batch.id);
-    await drain();
-    expect(h.pipeline.mustGetBatch(batch.id)).toMatchObject({ state: "waiting", stage: "scheduler" });
+    expect(h.pipeline.mustGetBatch(batch.id)).toMatchObject({ state: "done", stage: "finished" });
     expect(() => h.pipeline.continueBatch("nope")).toThrow(PipelineRequestError);
   });
 
@@ -455,5 +481,42 @@ describe("routes", () => {
     const lastId = got[0]?.id ?? 0; // "two"
     const resumed = await read({ "last-event-id": String(lastId) }, (e) => e.length >= 2);
     expect(resumed.map((e) => e.message)).toEqual(["three", "four"]);
+  });
+});
+
+/* ---------- A database an older version left ---------- */
+
+describe("upgrading in the middle of a batch", () => {
+  it("keeps every row, and a batch waiting at captions finishes without edits", async () => {
+    h.cleanup();
+    h = createHarness(MIGRATIONS.slice(0, 3));
+    h.claude = () => claudeOk(captionsFor(["tiktok"]));
+    const at = h.clock.toISOString();
+    const file = path.join(h.dataDir, "staging", "old.mp4");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "old video");
+    h.db.prepare("INSERT INTO videos (id, original_name, sha256, stored_path, size_bytes, duration_ms, status, created_at, updated_at) VALUES ('old', 'old.mp4', ?, ?, 9, 12500, 'processing', ?, ?)").run("c".repeat(64), file, at, at);
+    h.db.prepare("INSERT INTO batches (id, state, stage, execution_mode, affiliate_mode, cli_calls_budget, cli_calls_used, created_at, updated_at) VALUES ('b1', 'waiting', 'seo', 'step-by-step', 0, 40, 0, ?, ?)").run(at, at);
+    h.db.prepare("INSERT INTO batch_videos (batch_id, video_id, position) VALUES ('b1', 'old', 0)").run();
+    h.db.prepare("INSERT INTO edits (id, video_id, attempt, status, created_at, updated_at) VALUES ('e0', 'old', 1, 'passed', ?, ?)").run(at, at);
+    h.db.prepare("INSERT INTO posts (id, video_id, platform, scheduled_at_utc, status, created_at, updated_at) VALUES ('p0', 'old', 'facebook', ?, 'posted', ?, ?)").run(at, at, at);
+    const rows = (): unknown[] => ["videos", "batches", "batch_videos", "edits", "posts"].map((t) => h.db.prepare(`SELECT * FROM ${t}`).all().length);
+    const before = rows();
+
+    expect(runMigrations(h.db)).toEqual(MIGRATIONS.slice(3).map((m) => m.id));
+    expect(rows()).toEqual(before);
+    expect(h.pipeline.mustGetBatch("b1")).toMatchObject({ state: "waiting", stage: "seo" });
+
+    h.pipeline.continueBatch("b1");
+    await drain();
+    h.pipeline.continueBatch("b1");
+    await drain();
+    h.pipeline.continueBatch("b1");
+    await drain();
+    expect(h.pipeline.mustGetBatch("b1")).toMatchObject({ state: "done", stage: "finished" });
+    expect(finalEdit(h.db, "old", "b1")).toBeNull();
+    expect(h.pipeline.handoff("b1").posts.map((p) => p.filePath)).toEqual([file]);
+    expect(h.db.prepare("SELECT status FROM posts WHERE id = 'p0'").get()).toEqual({ status: "posted" });
+    expect(loadBotSettings(h.db, "loader").source).toBe("default");
   });
 });

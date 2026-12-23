@@ -223,6 +223,23 @@ ALTER TABLE posts ADD COLUMN batch_id TEXT REFERENCES batches(id) ON DELETE SET 
 ALTER TABLE bot_log ADD COLUMN kind TEXT CHECK (kind IS NULL OR kind IN ('queued','started','progress','done','warning','failed'));
 `,
   },
+  {
+    id: 4,
+    name: "video edits: batch stages, results and speech lines",
+    // batches.stage can't take new names, so the real stage lives in pipeline_stage.
+    sql: `
+ALTER TABLE batches ADD COLUMN pipeline_stage TEXT CHECK (pipeline_stage IS NULL OR pipeline_stage IN ('loader','editor','rvs','seo','scheduler','manager','finished'));
+ALTER TABLE edits ADD COLUMN batch_id TEXT REFERENCES batches(id) ON DELETE SET NULL;
+ALTER TABLE edits ADD COLUMN result_json TEXT CHECK (result_json IS NULL OR json_valid(result_json));
+ALTER TABLE edits ADD COLUMN error TEXT CHECK (error IS NULL OR length(error) <= 2000);
+CREATE INDEX edits_batch ON edits(batch_id, video_id);
+CREATE TABLE video_speech_lines (
+  video_id    TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  lines_json  TEXT NOT NULL CHECK (json_valid(lines_json)),
+  created_at  TEXT NOT NULL
+) STRICT;
+`,
+  },
 ];
 
 function assertOrdered(migrations: readonly Migration[]): void {

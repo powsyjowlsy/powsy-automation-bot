@@ -4,7 +4,7 @@ import { openDatabase, type Db } from "../src/db/database.js";
 import { MIGRATIONS, runMigrations } from "../src/db/migrations.js";
 import { logEngineReport } from "../src/engines/logReport.js";
 import { loadBotSettings, saveBotSettings } from "../src/settings/botSettings.js";
-import { DEFAULT_RVS, DEFAULT_SCHEDULER, DEFAULT_SEO } from "@powsy/shared";
+import { DEFAULT_LOADER, DEFAULT_RVS, DEFAULT_SCHEDULER, DEFAULT_SEO } from "@powsy/shared";
 
 let db: Db;
 
@@ -168,5 +168,17 @@ describe("retired settings", () => {
     expect(loaded.savedWasInvalid).toBe(false);
     expect(loaded.params.customRules).toEqual(["Keep it short"]);
     expect("whisperModel" in loaded.params).toBe(false);
+  });
+});
+
+describe("retired Loader setting", () => {
+  it("keeps the other saved values when the old target shape is still stored", () => {
+    runMigrations(db);
+    const old = { ...DEFAULT_LOADER, stagingDir: "batches/week1", targetAspectRatio: "16:9" };
+    db.prepare("INSERT INTO bot_settings (bot_id, params_json, updated_at) VALUES ('loader', ?, ?)").run(JSON.stringify(old), "2026-12-21T00:00:00.000Z");
+    const loaded = loadBotSettings(db, "loader");
+    expect(loaded).toMatchObject({ source: "saved", savedWasInvalid: false });
+    expect(loaded.params.stagingDir).toBe("batches/week1");
+    expect("targetAspectRatio" in loaded.params).toBe(false);
   });
 });

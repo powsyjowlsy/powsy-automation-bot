@@ -124,7 +124,7 @@ describe("OfficeView without a 2D context", () => {
     const list = screen.getByRole("list");
     expect(list.classList.contains("office-list-always")).toBe(true);
     expect(within(list).getAllByRole("button")).toHaveLength(7);
-    expect(screen.getAllByText("runs in phase 5")).toHaveLength(2);
+    expect(screen.queryByText(/runs in/)).toBeNull();
   });
 
   it("opens a bot's settings from its row", async () => {

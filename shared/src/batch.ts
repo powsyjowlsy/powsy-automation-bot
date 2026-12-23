@@ -6,10 +6,10 @@ import { ManagerAuditReportSchema } from "./manager.js";
  * A batch is one "Run everything" press: a set of videos taken through the pipeline
  * together, with one AI call budget (the Manager's maxCliCallsPerBatch).
  *
- * Stages run in order. The Video Editor and RVS Revise stages arrive in phase 5;
- * until then the Loader's output goes straight to the SEO Caption bot.
+ * Stages run in order: the Video Editor makes each clip and RVS Revise reviews it
+ * before captions are written.
  */
-export const BATCH_STAGES = ["loader", "seo", "scheduler", "manager", "finished"] as const;
+export const BATCH_STAGES = ["loader", "editor", "rvs", "seo", "scheduler", "manager", "finished"] as const;
 export const BatchStageSchema = z.enum(BATCH_STAGES);
 export type BatchStage = z.infer<typeof BatchStageSchema>;
 

@@ -28,8 +28,6 @@ export function isValidTimeZone(tz: string): boolean {
 
 export const VIDEO_FORMATS = [".mp4", ".mov", ".webm"] as const;
 export const VideoFormatSchema = z.enum(VIDEO_FORMATS);
-export const AspectRatioSchema = z.enum(["9:16", "16:9", "1:1"]);
-export type AspectRatio = z.infer<typeof AspectRatioSchema>;
 
 export const LoaderParamsSchema = z.strictObject({
   acceptedFormats: z
@@ -41,7 +39,6 @@ export const LoaderParamsSchema = z.strictObject({
     .trim()
     .max(120)
     .regex(RELATIVE_DIR, "Use a folder name inside the app's data folder, like staging or batches/week1."),
-  targetAspectRatio: AspectRatioSchema,
   /**
    * Extract a 16 kHz mono WAV with FFmpeg. Gemini is sent the whole video; the WAV is
    * the smaller file it gets instead when it can't read the video itself.
@@ -234,7 +231,6 @@ export type PostingParams = z.infer<typeof PostingParamsSchema>;
 export const DEFAULT_LOADER: LoaderParams = {
   acceptedFormats: [".mp4", ".mov", ".webm"],
   stagingDir: "staging",
-  targetAspectRatio: "9:16",
   autoExtractAudio: true,
   batchTag: null,
 };

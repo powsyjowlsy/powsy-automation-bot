@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { EngineReport } from "@powsy/shared";
 import { openDatabase, type Db } from "../src/db/database.js";
-import { runMigrations } from "../src/db/migrations.js";
+import { MIGRATIONS, runMigrations, type Migration } from "../src/db/migrations.js";
 import type { EngineMonitor } from "../src/engines/detect.js";
 import { Pipeline } from "../src/pipeline/orchestrator.js";
 import type { RunOptions, RunResult } from "../src/proc/run.js";
@@ -36,6 +36,9 @@ export const PROBE_MP4 = JSON.stringify({
   format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2", duration: "12.5" },
 });
 
+const FFMPEG_FILTERS = ["ass", "tonemap", "zscale"].map((name) => ` .. ${name}  V->V  A filter.`).join("\n");
+const LOUDNESS_REPORT = '{ "input_i": "-14.0" }';
+
 export function claudeOk(structured: unknown): RunResult {
   return result({
     stdout: JSON.stringify({
@@ -57,6 +60,20 @@ export function agyOk(structured: unknown): RunResult {
 
 export const UNDERSTOOD = { transcript: "Ang ganda ng bamboo toothbrush na ito, ninety nine pesos lang.", language: "tl-en", onScreen: "A person holds up a bamboo toothbrush in a bathroom." };
 
+export const REVIEW_PASS = { verdict: "pass", problems: [], change: { trim: "keep", startAtSec: 0, captions: "keep" } };
+
+/** The prompt of an AI call: Claude reads it from stdin, agy takes it as an argument. */
+export function promptOf(call: Call): string {
+  return (call.command === "/bin/claude" ? call.stdin : call.command === "/bin/agy" ? call.args[1] : undefined) ?? "";
+}
+
+export const isReview = (call: Call): boolean => promptOf(call).startsWith("You review one edited short video");
+
+/** A review answer in the shape the called engine prints. */
+export function reviewOk(call: Call, answer: unknown): RunResult {
+  return call.command === "/bin/claude" ? claudeOk(answer) : agyOk(answer);
+}
+
 export function captionsFor(platforms: readonly string[]): unknown {
   return { posts: platforms.map((platform) => ({ platform, caption: `Sulit na sulit for ${platform}!`, hashtags: ["#bamboo", "Eco Friendly", "#bamboo"] })) };
 }
@@ -71,8 +88,12 @@ export interface Harness {
   report: EngineReport;
   agyConfig: string;
   probe: (file: string) => RunResult;
+  /** Answers an FFmpeg run instead of the default below; null leaves it to the default. */
+  ffmpeg: (call: Call) => RunResult | null;
   claude: (call: Call) => RunResult;
   agy: (call: Call) => RunResult;
+  /** Answers RVS Revise's calls to either engine, before `claude` and `agy` are asked. */
+  review: (call: Call) => RunResult;
   readonly cleanup: () => void;
   readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
   readonly findExecutable: (name: string) => Promise<string | null>;
@@ -88,10 +109,11 @@ export function readyReport(gemini: boolean): EngineReport {
   };
 }
 
-export function createHarness(): Harness {
+/** `migrations` can stop short of the newest, to stand in for a database an older version left. */
+export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Harness {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), "powsy-test-"));
   const db = openDatabase(":memory:");
-  runMigrations(db);
+  runMigrations(db, migrations);
   const calls: Call[] = [];
 
   const h: Harness = {
@@ -102,8 +124,10 @@ export function createHarness(): Harness {
     report: readyReport(true),
     agyConfig: JSON.stringify({ userSettings: { useAiCredits: false } }),
     probe: () => result({ stdout: PROBE_MP4 }),
+    ffmpeg: () => null,
     claude: () => claudeOk(captionsFor(["tiktok"])),
     agy: () => agyOk(UNDERSTOOD),
+    review: (call) => reviewOk(call, REVIEW_PASS),
     cleanup: () => {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });
@@ -113,11 +137,17 @@ export function createHarness(): Harness {
       calls.push(call);
       if (command === "/bin/ffprobe") return Promise.resolve(h.probe(options.args[options.args.length - 1] ?? ""));
       if (command === "/bin/ffmpeg") {
-        // Write the output file, as FFmpeg would, so later steps find it.
+        const own = h.ffmpeg(call);
+        if (own !== null) return Promise.resolve(own);
         const out = options.args[options.args.length - 1];
+        if (out === "-filters") return Promise.resolve(result({ stdout: FFMPEG_FILTERS }));
+        // A run that only analyses ("-f null -") writes nothing; loudness runs read a report.
+        if (out === "-") return Promise.resolve(result({ stderr: LOUDNESS_REPORT }));
+        // Write the output file, as FFmpeg would, so later steps find it.
         if (out !== undefined) writeFileSync(out, "fake");
         return Promise.resolve(result());
       }
+      if (isReview(call)) return Promise.resolve(h.review(call));
       if (command === "/bin/claude") return Promise.resolve(h.claude(call));
       if (command === "/bin/agy") return Promise.resolve(h.agy(call));
       return Promise.resolve(result({ exitCode: 127 }));

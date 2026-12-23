@@ -49,17 +49,6 @@ function keyboard(ctx: Ctx, x: number, y: number, palette: OfficePalette): void 
   isoQuad(ctx, x + 0.05, y + 0.05, x + 0.4, y + 0.1, DESK_HEIGHT + 1, darken(palette.metal, 0.3));
 }
 
-/** A striped bar on two posts across the front of a desk that is not in use yet. */
-function barrier(ctx: Ctx, x: number, y: number, palette: OfficePalette): void {
-  const post = shadesOf(palette.face);
-  isoBox(ctx, x, y, 0.1, 0.1, 11, post);
-  isoBox(ctx, x + 0.9, y, 0.1, 0.1, 11, post);
-  for (let i = 0; i < 6; i += 1) {
-    const from = x + 0.05 + i * 0.15;
-    faceLeft(ctx, from, from + 0.15, y + 0.08, 6, 11, i % 2 === 0 ? palette.neon : palette.face);
-  }
-}
-
 function clipBox(ctx: Ctx, x: number, colour: string, palette: OfficePalette): void {
   isoBox(ctx, x, 1.28, 0.55, 0.44, 7, shadesOf(colour), 10);
   faceLeft(ctx, x, x + 0.55, 1.72, 12, 15, palette.face);
@@ -84,14 +73,12 @@ export function editingDesk(ctx: Ctx, palette: OfficePalette): void {
   monitor(ctx, 5.04, 1.22, 0.45, palette);
   monitor(ctx, 5.53, 1.22, 0.45, palette);
   keyboard(ctx, 5.28, 1.55, palette);
-  barrier(ctx, 5, 1.88, palette);
 }
 
 export function reviewDesk(ctx: Ctx, palette: OfficePalette): void {
   deskTop(ctx, 7, 1, 1, palette);
   monitor(ctx, 7.14, 1.22, 0.7, palette);
   keyboard(ctx, 7.25, 1.55, palette);
-  barrier(ctx, 7, 1.88, palette);
 }
 
 export function studyDesk(ctx: Ctx, palette: OfficePalette): void {

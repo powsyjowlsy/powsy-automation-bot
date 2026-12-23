@@ -7,6 +7,7 @@ import { Modal, useModalClose } from "../components/Modal";
 import { CheckIcon, FailIcon } from "../icons";
 import { formatBytes, formatDuration, formatManila } from "../lib/format";
 import { messageOf, useAppStore } from "../store/useAppStore";
+import { EditedClip } from "./EditedClip";
 import { POST_STATUS_WORD, TRANSCRIPT_SOURCE_WORD, VIDEO_STATUS_WORD, VISIBILITY_WORD } from "./labels";
 
 export const MAX_NOTE_CHARS = 4000;
@@ -110,7 +111,7 @@ function DetailBody({ detail, api, onDirtyChange, escapeArmed }: { readonly deta
     },
     [onDirtyChange],
   );
-  const { video, transcript, captions, posts } = detail;
+  const { video, transcript, captions, posts, edits } = detail;
   return (
     <>
       <div className="modal-body">
@@ -135,6 +136,8 @@ function DetailBody({ detail, api, onDirtyChange, escapeArmed }: { readonly deta
             <dd>{formatManila(video.createdAt)}</dd>
           </div>
         </dl>
+
+        <EditedClip video={video} edits={edits} clipUrl={api.clipUrl} />
 
         <section className="detail-section" aria-labelledby="transcript-title">
           <h3 id="transcript-title">Transcript</h3>
