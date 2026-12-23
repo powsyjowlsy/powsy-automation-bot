@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { EngineReport } from "@powsy/shared";
 import { openDatabase, type Db } from "../src/db/database.js";
-import { runMigrations } from "../src/db/migrations.js";
+import { MIGRATIONS, runMigrations, type Migration } from "../src/db/migrations.js";
 import type { EngineMonitor } from "../src/engines/detect.js";
 import { Pipeline } from "../src/pipeline/orchestrator.js";
 import type { RunOptions, RunResult } from "../src/proc/run.js";
@@ -88,10 +88,11 @@ export function readyReport(gemini: boolean): EngineReport {
   };
 }
 
-export function createHarness(): Harness {
+/** `migrations` can stop short of the newest, to stand in for a database an older version left. */
+export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Harness {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), "powsy-test-"));
   const db = openDatabase(":memory:");
-  runMigrations(db);
+  runMigrations(db, migrations);
   const calls: Call[] = [];
 
   const h: Harness = {

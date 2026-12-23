@@ -26,7 +26,8 @@ const BatchRowSchema = z.object({
   updated_at: z.string(),
 });
 
-const COLUMNS = "id, state, stage, execution_mode, affiliate_mode, cli_calls_budget, cli_calls_used, audit_json, note, created_at, updated_at";
+// The old stage column has no room for newer names; batches made before them have no pipeline_stage.
+const COLUMNS = "id, state, coalesce(pipeline_stage, stage) AS stage, execution_mode, affiliate_mode, cli_calls_budget, cli_calls_used, audit_json, note, created_at, updated_at";
 
 export function batchVideoIds(db: Db, batchId: string): string[] {
   return z
@@ -67,8 +68,8 @@ export function createBatch(
   const at = now.toISOString();
   inTransaction(db, () => {
     db.prepare(
-      `INSERT INTO batches (id, state, stage, execution_mode, affiliate_mode, cli_calls_budget, cli_calls_used, created_at, updated_at)
-       VALUES (?, 'running', 'loader', ?, ?, ?, 0, ?, ?)`,
+      `INSERT INTO batches (id, state, stage, pipeline_stage, execution_mode, affiliate_mode, cli_calls_budget, cli_calls_used, created_at, updated_at)
+       VALUES (?, 'running', 'loader', 'loader', ?, ?, ?, 0, ?, ?)`,
     ).run(id, input.manager.executionMode, input.affiliateMode ? 1 : 0, input.manager.maxCliCallsPerBatch, at, at);
     const link = db.prepare("INSERT INTO batch_videos (batch_id, video_id, position) VALUES (?, ?, ?)");
     input.videoIds.forEach((videoId, i) => link.run(id, videoId, i));
@@ -87,7 +88,8 @@ export function listBatches(db: Db, limit = 50): Batch[] {
 }
 
 export function setBatchProgress(db: Db, id: string, stage: BatchStage, state: BatchState, now: Date, note: string | null = null): void {
-  db.prepare("UPDATE batches SET stage = ?, state = ?, note = ?, updated_at = ? WHERE id = ?").run(stage, state, note?.slice(0, 2000) ?? null, now.toISOString(), id);
+  const oldStage = stage === "editor" || stage === "rvs" ? "loader" : stage;
+  db.prepare("UPDATE batches SET stage = ?, pipeline_stage = ?, state = ?, note = ?, updated_at = ? WHERE id = ?").run(oldStage, stage, state, note?.slice(0, 2000) ?? null, now.toISOString(), id);
 }
 
 export function setBatchAudit(db: Db, id: string, audit: ManagerAuditReport, now: Date): void {

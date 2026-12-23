@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  BATCH_STAGES,
+  EditPlanSchema,
+  VideoEditSchema,
   BOT_IDS,
   BOT_REGISTRY,
   ClaudeHandoffPayloadSchema,
@@ -29,6 +32,23 @@ describe("bot registry", () => {
     const bot = BOT_REGISTRY[id];
     expect(bot.id).toBe(id);
     expect(bot.schema.safeParse(bot.defaults).success).toBe(true);
+  });
+
+  it("runs the 7 batch stages in order", () => {
+    expect(BATCH_STAGES).toEqual(["loader", "editor", "rvs", "seo", "scheduler", "manager", "finished"]);
+  });
+
+  it("has no target shape in the Loader any more", () => {
+    expect(BOT_REGISTRY.loader.retiredKeys).toEqual(["targetAspectRatio"]);
+    expect("targetAspectRatio" in BOT_REGISTRY.loader.defaults).toBe(false);
+    expect(LoaderParamsSchema.safeParse({ ...BOT_REGISTRY.loader.defaults, targetAspectRatio: "9:16" }).success).toBe(false);
+  });
+
+  it("checks edit plans, and never sends a file path for an edit", () => {
+    const plan = { version: 1, mode: "original", width: 1080, height: 1920, fps: 30, trim: "off", startAtMs: 0, captions: null, keeps: [], sourceDurationMs: null, cutCount: 0, cutMs: 0, reason: null };
+    expect(EditPlanSchema.safeParse(plan).success).toBe(true);
+    expect(EditPlanSchema.safeParse({ ...plan, keeps: [{ from: -1, to: 5 }] }).success).toBe(false);
+    expect(Object.keys(VideoEditSchema.shape).filter((k) => /path/i.test(k))).toEqual([]);
   });
 
   it("only the AI bots default to Claude", () => {

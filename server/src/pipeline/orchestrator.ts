@@ -33,6 +33,7 @@ import type { EngineMonitor } from "../engines/detect.js";
 import { EngineFailedError, EngineSetupError, callEngine, chooseEngine, type CallContext, type EngineCallDeps } from "../engines/engineCalls.js";
 import { extractAudio, extractFrames } from "../media/ffmpeg.js";
 import { mediaDirs } from "../media/paths.js";
+import { createEdit, finalEdit, setEditReview } from "../media/edits.js";
 import { MediaError, probeFile } from "../media/probe.js";
 import {
   captionsFor,
@@ -52,10 +53,10 @@ import { occupiedSlots, postsForVideos, upsertPlannedPost, markHanded } from "./
 import { enqueueJob, jobsForBatch, videosWithActiveJobs, type Job } from "./queue.js";
 
 /*
- * Runs a batch through the stages loader -> seo -> scheduler -> manager. Each stage is
- * a set of jobs; when the last one ends the next stage is queued (run-all) or the
- * batch waits for Continue (step-by-step). Video Editor and RVS Revise are phase 5:
- * until then clips pass through them unchanged.
+ * Runs a batch through the stages loader -> editor -> rvs -> seo -> scheduler ->
+ * manager. Each stage is a set of jobs; when the last one ends the next stage is
+ * queued (run-all) or the batch waits for Continue (step-by-step). For now the
+ * editor and rvs jobs keep every clip as it is.
  */
 
 export interface PipelineDeps extends EngineCallDeps {
@@ -76,14 +77,16 @@ export class PipelineRequestError extends Error {
 }
 
 const NEXT_STAGE: Readonly<Record<BatchStage, BatchStage>> = {
-  loader: "seo",
+  loader: "editor",
+  editor: "rvs",
+  rvs: "seo",
   seo: "scheduler",
   scheduler: "manager",
   manager: "finished",
   finished: "finished",
 };
 
-const PER_VIDEO: ReadonlySet<BatchStage> = new Set(["loader", "seo"]);
+const PER_VIDEO: ReadonlySet<BatchStage> = new Set(["loader", "editor", "rvs", "seo"]);
 const FRAME_COUNT = 6;
 
 export function enabledPlatforms(posting: PostingParams): Platform[] {
@@ -189,10 +192,6 @@ export class Pipeline {
       return;
     }
     setBatchProgress(db, batchId, stage, "running", now);
-    if (stage === "seo") {
-      this.log("editor", "info", null, "Video Editor arrives in phase 5. Clips go on unchanged.");
-      this.log("rvs", "info", null, "RVS Revise arrives in phase 5. Nothing to review yet.");
-    }
     if (PER_VIDEO.has(stage)) {
       const live = batchVideoIds(db, batchId).filter((v) => getVideo(db, v)?.status !== "failed");
       if (live.length === 0) {
@@ -249,6 +248,12 @@ export class Pipeline {
     switch (job.bot) {
       case "loader":
         return this.runLoader(this.mustGetVideo(job.videoId), params, signal);
+      case "editor":
+        this.runEditor(this.mustGetVideo(job.videoId), batch, params);
+        return;
+      case "rvs":
+        this.runReview(this.mustGetVideo(job.videoId), batch);
+        return;
       case "seo":
         return this.runSeo(this.mustGetVideo(job.videoId), batch, params, signal);
       case "scheduler":
@@ -293,6 +298,46 @@ export class Pipeline {
       }
     }
     this.log("loader", "info", "done", `${video.originalName} is ready for captions.`, video.id);
+  }
+
+  /** Keeps the clip as it is: an "original" edit that waits for review. */
+  private runEditor(video: StoredVideo, batch: Batch, params: BotParamsMap): void {
+    const { resolution, fps } = params.editor;
+    createEdit(
+      this.deps.db,
+      {
+        videoId: video.id,
+        batchId: batch.id,
+        state: "reviewing",
+        plan: {
+          version: 1,
+          mode: "original",
+          width: resolution.width,
+          height: resolution.height,
+          fps,
+          trim: "off",
+          startAtMs: 0,
+          captions: null,
+          keeps: [],
+          sourceDurationMs: video.durationMs,
+          cutCount: 0,
+          cutMs: 0,
+          reason: null,
+        },
+      },
+      this.deps.now(),
+    );
+    this.log("editor", "info", "done", "Editing is off, so the clip goes on unchanged.", video.id);
+  }
+
+  /** Passes the edit without a review. */
+  private runReview(video: StoredVideo, batch: Batch): void {
+    const edit = finalEdit(this.deps.db, video.id, batch.id);
+    if (edit !== null) {
+      const now = this.deps.now();
+      setEditReview(this.deps.db, edit.id, { outcome: "off", engine: null, problems: [], change: null, at: now.toISOString() }, now);
+    }
+    this.log("rvs", "info", "done", "Review is off, so the clip goes on.", video.id);
   }
 
   private callContext(batch: Batch, video: StoredVideo, params: BotParamsMap, signal: AbortSignal): CallContext & { signal: AbortSignal } {
