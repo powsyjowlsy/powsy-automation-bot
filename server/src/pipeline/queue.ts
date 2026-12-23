@@ -134,3 +134,8 @@ export function videosWithActiveJobs(db: Db): Set<string> {
     .parse(db.prepare("SELECT DISTINCT video_id FROM jobs WHERE video_id IS NOT NULL AND state IN ('queued','running','parked')").all());
   return new Set(rows.map((r) => r.video_id));
 }
+
+/** True while a batch still has work to do, also when that work is waiting for quota. */
+export function hasOpenJobs(db: Db): boolean {
+  return db.prepare("SELECT 1 FROM jobs WHERE state IN ('queued','running','parked') LIMIT 1").get() !== undefined;
+}

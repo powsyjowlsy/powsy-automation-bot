@@ -2,17 +2,19 @@ import { access, constants, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { claudeSignInDir, defaultRepoRoot, loadConfig } from "./config.js";
+import { claudeSignInDir, defaultRepoRoot, loadConfig, quotaCheckDir, readAppVersion } from "./config.js";
 import { appendLog } from "./db/botLog.js";
 import { openDatabase } from "./db/database.js";
 import { runMigrations } from "./db/migrations.js";
 import { createClaudeStarter } from "./engines/claudeStart.js";
+import { Connections } from "./engines/connections.js";
 import { createEngineMonitor } from "./engines/detect.js";
 import { logEngineReport } from "./engines/logReport.js";
 import { Pipeline } from "./pipeline/orchestrator.js";
 import { Worker } from "./pipeline/worker.js";
 import { findTool } from "./proc/findTool.js";
 import { runProcess } from "./proc/run.js";
+import { openSignInWindow } from "./proc/signInWindow.js";
 import { newSessionToken } from "./security/localGuard.js";
 import { APP_NAME, buildServer } from "./server.js";
 
@@ -35,7 +37,9 @@ async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const config = loadConfig(process.env, defaultRepoRoot());
+  const repoRoot = defaultRepoRoot();
+  const config = loadConfig(process.env, repoRoot);
+  const appVersion = readAppVersion(repoRoot);
   const db = openDatabase(path.join(config.dataDir, "powsy.sqlite"));
 
   let closing = false;
@@ -91,6 +95,20 @@ async function main(): Promise<void> {
       sleep,
     });
     const worker = new Worker({ db, pipeline, now });
+    const connections = new Connections({
+      db,
+      engines,
+      pipeline,
+      worker,
+      env: process.env,
+      claudeStart,
+      findExecutable: find,
+      run: runProcess,
+      openWindow: openSignInWindow,
+      quotaDir: quotaCheckDir(config.dataDir),
+      appVersion,
+      now,
+    });
 
     const app = await buildServer({
       port: config.port,
@@ -107,14 +125,16 @@ async function main(): Promise<void> {
       kickWorker: () => {
         worker.kick();
       },
+      connections,
     });
 
     const shutdown = (signal: string): void => {
       if (closing) return;
       closing = true;
       console.log(`\n${signal} received, shutting down.`);
-      worker
-        .stop()
+      // Both are told before either is waited for: a sign-out that waits for the running step
+      // must know that the app is closing when that step is cut off.
+      Promise.all([worker.stop(), connections.stop()])
         .then(() => app.close())
         .catch((err: unknown) => {
           console.error("Error while closing the server:", err);

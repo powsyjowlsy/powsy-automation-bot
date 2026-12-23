@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -34,6 +35,17 @@ export function defaultRepoRoot(): string {
  */
 export function claudeSignInDir(dataDir: string): string {
   return path.join(dataDir, "claude-signin");
+}
+
+/** Where Claude is asked how much quota is left. It stays empty, so nothing in it can change what Claude does. */
+export function quotaCheckDir(dataDir: string): string {
+  return path.join(dataDir, "quota-check");
+}
+
+/** The version in the app's own package file. */
+export function readAppVersion(repoRoot: string): string {
+  const text = readFileSync(path.join(repoRoot, "package.json"), "utf8");
+  return z.object({ version: z.string().min(1).max(40) }).parse(JSON.parse(text)).version;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv, repoRoot: string): AppConfig {

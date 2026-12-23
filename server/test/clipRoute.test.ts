@@ -12,7 +12,7 @@ import { ingestUpload } from "../src/media/upload.js";
 import { Worker } from "../src/pipeline/worker.js";
 import { TOKEN_HEADER } from "../src/security/localGuard.js";
 import { buildServer } from "../src/server.js";
-import { captionsFor, claudeOk, createHarness, type Harness } from "./harness.js";
+import { captionsFor, claudeOk, connectionsFor, createHarness, type Harness } from "./harness.js";
 
 describe("reading a Range header", () => {
   const part = (start: number, end: number) => ({ kind: "part", start, end });
@@ -69,6 +69,7 @@ beforeEach(async () => {
     now: () => h.clock,
     pipeline: h.pipeline,
     kickWorker: () => undefined,
+    connections: connectionsFor(h),
   });
   await app.ready();
 });

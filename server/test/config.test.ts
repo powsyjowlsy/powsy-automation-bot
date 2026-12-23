@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadConfig } from "../src/config.js";
+import { defaultRepoRoot, loadConfig, readAppVersion } from "../src/config.js";
 
 describe("loadConfig", () => {
   const root = path.resolve("/repo");
@@ -22,5 +22,15 @@ describe("loadConfig", () => {
   it("rejects bad ports", () => {
     expect(() => loadConfig({ POWSY_PORT: "80" }, root)).toThrow(/POWSY_PORT/);
     expect(() => loadConfig({ POWSY_PORT: "abc" }, root)).toThrow(/POWSY_PORT/);
+  });
+});
+
+describe("readAppVersion", () => {
+  it("gives the version in the app's own package file", () => {
+    expect(readAppVersion(defaultRepoRoot())).toMatch(/^\d+\.\d+\.\d+/);
+  });
+
+  it("does not make one up", () => {
+    expect(() => readAppVersion(path.resolve("/no/such/folder"))).toThrow();
   });
 });

@@ -2,11 +2,12 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import fastifyStatic from "@fastify/static";
-import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
-import { BOT_IDS, BOT_REGISTRY, BotIdSchema, RunBatchRequestSchema, VideoEditSummarySchema, VideoNoteSchema } from "@powsy/shared";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { BOT_IDS, BOT_REGISTRY, BotIdSchema, EngineIdSchema, RunBatchRequestSchema, VideoEditSummarySchema, VideoNoteSchema, type ConnectionsReport, type EngineId } from "@powsy/shared";
 import { z } from "zod";
 import { appendLog, recentLogs } from "./db/botLog.js";
 import type { Db } from "./db/database.js";
+import type { Connections } from "./engines/connections.js";
 import type { EngineMonitor } from "./engines/detect.js";
 import { streamLog, type StreamOptions } from "./events/sse.js";
 import { sendClip } from "./media/clipRoute.js";
@@ -38,6 +39,8 @@ export interface ServerDeps {
   readonly pipeline: Pipeline;
   /** Tells the worker there is new work. */
   readonly kickWorker: () => void;
+  /** Signing in and out of Claude and Gemini. */
+  readonly connections: Connections;
   readonly sse?: StreamOptions;
 }
 
@@ -46,6 +49,9 @@ export interface ServerDeps {
  * Antigravity one test prompt, and other websites must not be able to spend that quota.
  */
 const EngineCheckSchema = z.strictObject({ deep: z.boolean().optional() });
+/** Nothing from the page reaches a sign-in, so a body with anything in it is refused. */
+const NoBodySchema = z.strictObject({});
+const EngineParamsSchema = z.object({ engine: EngineIdSchema });
 const BotParamsSchema = z.object({ id: BotIdSchema });
 const IdParamsSchema = z.object({ id: z.string().regex(/^[A-Za-z0-9-]{1,64}$/) });
 const ClipParamsSchema = z.object({ id: IdParamsSchema.shape.id, editId: IdParamsSchema.shape.id });
@@ -90,6 +96,30 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (!body.success) return reply.code(400).send({ error: "The request is not valid.", issues: issuesOf(body.error) });
     return deps.engines.run({ deep: body.data.deep === true });
   });
+
+  /* ---------- Signing in and out ---------- */
+
+  /** The last known state. A GET never starts a program. */
+  app.get("/api/connections", () => deps.connections.report());
+
+  const withoutBody = async (req: FastifyRequest, reply: FastifyReply, status: 200 | 202, act: () => Promise<ConnectionsReport>): Promise<FastifyReply> => {
+    const body = NoBodySchema.safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: "The request is not valid.", issues: issuesOf(body.error) });
+    return reply.code(status).send(await act());
+  };
+  const forEngine = async (req: FastifyRequest, reply: FastifyReply, status: 200 | 202, act: (engine: EngineId) => Promise<ConnectionsReport>): Promise<FastifyReply> => {
+    const params = EngineParamsSchema.safeParse(req.params);
+    if (!params.success) return reply.code(404).send({ error: "No such engine." });
+    return withoutBody(req, reply, status, () => act(params.data.engine));
+  };
+
+  app.post("/api/connections/refresh", (req, reply) => withoutBody(req, reply, 200, () => deps.connections.refresh()));
+  app.post("/api/connections/:engine/sign-in", (req, reply) => forEngine(req, reply, 202, (engine) => deps.connections.signIn(engine)));
+  app.post("/api/connections/:engine/cancel", (req, reply) => forEngine(req, reply, 200, (engine) => deps.connections.cancel(engine)));
+  app.post("/api/connections/:engine/disconnect", (req, reply) => forEngine(req, reply, 202, (engine) => deps.connections.disconnect(engine)));
+  app.post("/api/connections/:engine/switch", (req, reply) => forEngine(req, reply, 202, (engine) => deps.connections.switchAccount(engine)));
+  /** "Resume" after a pause. */
+  app.post("/api/hold/release", (req, reply) => withoutBody(req, reply, 200, () => deps.connections.resume()));
 
   /* ---------- Bots and app settings ---------- */
 

@@ -3,14 +3,16 @@ import { access } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { EngineReport } from "@powsy/shared";
-import { claudeSignInDir } from "../src/config.js";
+import { claudeSignInDir, quotaCheckDir } from "../src/config.js";
 import { openDatabase, type Db } from "../src/db/database.js";
 import { MIGRATIONS, runMigrations, type Migration } from "../src/db/migrations.js";
 import { agyConfigPath, agySettingsPath } from "../src/engines/agyConfig.js";
 import { createClaudeStarter, type ClaudeStarter } from "../src/engines/claudeStart.js";
+import { Connections, type ConnectionsDeps } from "../src/engines/connections.js";
 import type { EngineMonitor } from "../src/engines/detect.js";
 import { Pipeline } from "../src/pipeline/orchestrator.js";
 import type { RunOptions, RunResult } from "../src/proc/run.js";
+import type { SignInWindow, SignInWindowOptions, WindowEnd } from "../src/proc/signInWindow.js";
 
 /*
  * A pipeline wired to fake tools, for tests that must pass on CI machines that have
@@ -233,4 +235,107 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS, sto
     });
   Object.assign(h, { pipeline: newPipeline() });
   return h;
+}
+
+/** What `agy usage --json` prints, in the shape recorded from version 1.1. The numbers are made up. */
+export function geminiUsage(own: Record<string, unknown> = {}): string {
+  const bucket = (window: string, remaining_fraction: number, reset_time?: string): unknown => ({ id: `made-up-${window}`, name: "Limit remaining", window, remaining_fraction, ...(reset_time === undefined ? {} : { reset_time }) });
+  return JSON.stringify({
+    conversation_id: "made-up",
+    status: "SUCCESS",
+    response: "",
+    num_turns: 0,
+    usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+    command: {
+      name: "usage",
+      data: {
+        description: "Made up",
+        groups: [
+          { name: "Gemini Models", buckets: [bucket("weekly", 0.7168, "2026-12-27T04:37:23Z"), bucket("5h", 1)] },
+          { name: "Claude and GPT models", buckets: [bucket("weekly", 0.25, "2026-12-27T04:37:23Z")] },
+        ],
+      },
+    },
+    ...own,
+  });
+}
+
+interface ClaudeUsageParts {
+  readonly limits?: readonly unknown[] | null;
+  readonly cost?: Record<string, unknown>;
+  readonly resultLine?: boolean;
+}
+
+/** The lines Claude Code prints for `/usage`, in the documented shape. The numbers are made up. */
+export function claudeUsage({ limits, cost = {}, resultLine = true }: ClaudeUsageParts = {}): string {
+  const usual = [
+    { kind: "session", group: "session", percent: 25, resets_at: "2026-12-24T09:00:00Z", scope: null, severity: "normal", is_active: true },
+    { kind: "weekly_all", group: "weekly", percent: 50, resets_at: null, scope: null, severity: "normal", is_active: false },
+  ];
+  const lines: unknown[] = [
+    { type: "system", subtype: "init", session_id: "made-up" },
+    { type: "assistant", message: { content: [] }, usage_report: { rate_limits: { limits: limits === undefined ? usual : limits } } },
+  ];
+  if (resultLine) lines.push({ type: "result", subtype: "success", is_error: false, num_turns: 0, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, ...cost });
+  return `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`;
+}
+
+/** Stands in for the sign-in window. It only notes what it was asked to open, and starts nothing. */
+export class FakeWindows {
+  readonly opened: SignInWindowOptions[] = [];
+  /** How a window ends that is told to close. */
+  whenStopped: WindowEnd = "cancelled";
+  /** Set to make a window take its time to close: it is gone when this resolves. */
+  closing: Promise<void> = Promise.resolve();
+  private finish: ((end: WindowEnd | Error) => void) | null = null;
+
+  get isOpen(): boolean {
+    return this.finish !== null;
+  }
+
+  readonly open = (options: SignInWindowOptions): SignInWindow => {
+    if (this.finish !== null) throw new Error("A second window was opened.");
+    this.opened.push(options);
+    const done = new Promise<WindowEnd>((resolve, reject) => {
+      this.finish = (end) => {
+        this.finish = null;
+        if (end instanceof Error) reject(end);
+        else resolve(end);
+      };
+    });
+    const cancel = (): void => {
+      void this.closing.then(() => this.finish?.(this.whenStopped));
+    };
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    return { done, cancel };
+  };
+
+  /** Ends the open window, as the user or the time limit would. */
+  end(how: WindowEnd | Error): void {
+    if (this.finish === null) throw new Error("No window is open.");
+    this.finish(how);
+  }
+}
+
+export const APP_VERSION = "9.8.7";
+
+/** The two connections on the harness's tools. A test that only needs a server to start leaves `own` out. */
+export function connectionsFor(h: Harness, own: Partial<ConnectionsDeps> = {}): Connections {
+  return new Connections({
+    db: h.db,
+    engines: { ...h.engines, accounts: () => null },
+    pipeline: h.pipeline,
+    worker: { isRunning: () => false, whenIdle: () => Promise.resolve(true), kick: () => undefined },
+    env: { PATH: "/bin" },
+    claudeStart: h.claudeStart,
+    findExecutable: h.findExecutable,
+    run: h.run,
+    openWindow: () => {
+      throw new Error("This test expects no sign-in window.");
+    },
+    quotaDir: quotaCheckDir(h.dataDir),
+    appVersion: APP_VERSION,
+    now: () => h.clock,
+    ...own,
+  });
 }

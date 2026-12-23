@@ -3,11 +3,13 @@ import {
   type EngineCheck,
   type EngineCheckId,
   type EngineReport,
+  type EngineId,
 } from "@powsy/shared";
 import { z } from "zod";
 import { readEnv, type RunOptions, type RunResult } from "../proc/run.js";
-import { readAgyBilling } from "./agyConfig.js";
+import { readAgyBilling, type AgyBilling } from "./agyConfig.js";
 import type { ClaudeStart, ClaudeStarter } from "./claudeStart.js";
+import { readTime } from "./toolTime.js";
 
 /**
  * AI Engines preflight. Checks, without spending quota unless asked:
@@ -104,13 +106,38 @@ async function toolCheck(deps: DetectDeps, id: "ffmpeg" | "ffprobe"): Promise<En
   }
 }
 
+/* ---------- Accounts ---------- */
+
+/** The ways Claude Code can be signed in, as its status command names them. */
+const CLAUDE_METHODS = ["claude.ai", "oauth_token", "api_key", "api_key_helper", "third_party"] as const;
+/** `other` stands for a name this app doesn't know. The name itself is not kept. */
+const ClaudeMethodSchema = z.enum([...CLAUDE_METHODS, "other"]).catch("other");
+export type ClaudeMethod = z.infer<typeof ClaudeMethodSchema>;
+
+/** What Claude Code said about its own sign-in. `unknown` must never be shown as signed out. */
+export type ClaudeAccount =
+  | { readonly state: "not-installed" | "not-signed-in" }
+  | { readonly state: "signed-in"; readonly method: ClaudeMethod; readonly endsAt: string | null }
+  | { readonly state: "unknown"; readonly why: "no-folder" | "not-started" | "timed-out" | "unreadable" };
+
+/** What Antigravity CLI said about its own sign-in, and what its settings let it bill. */
+export type GeminiAccount =
+  | { readonly state: "not-installed" | "not-signed-in" | "unknown" }
+  | { readonly state: "signed-in"; readonly billing: AgyBilling };
+
+export interface Accounts {
+  readonly "claude-cli": ClaudeAccount;
+  /** Null when it was not asked: a test prompt says nothing about the sign-in. */
+  readonly "antigravity-cli": GeminiAccount | null;
+}
+
 /* ---------- Claude Code ---------- */
 
 /**
- * `claude auth status` prints JSON with an `authMethod` of none, claude.ai,
- * oauth_token, api_key, api_key_helper or third_party. Other fields are ignored.
+ * `claude auth status` prints JSON with an `authMethod` of none or one of the methods above.
+ * `loginExpiresAt` is there from version 2.1.318 and can be null. Other fields are ignored.
  */
-const AuthStatusSchema = z.object({ authMethod: z.string() });
+const AuthStatusSchema = z.object({ authMethod: z.string(), loginExpiresAt: z.unknown().optional() });
 
 function parseJson<T>(schema: z.ZodType<T>, text: string): T | null {
   try {
@@ -121,7 +148,12 @@ function parseJson<T>(schema: z.ZodType<T>, text: string): T | null {
   }
 }
 
-async function claudeChecks(deps: DetectDeps): Promise<readonly [EngineCheck, EngineCheck]> {
+interface ClaudeOutcome {
+  readonly checks: readonly [EngineCheck, EngineCheck];
+  readonly account: ClaudeAccount;
+}
+
+async function claudeChecks(deps: DetectDeps): Promise<ClaudeOutcome> {
   const installedLabel = "Claude Code is installed";
   const loginLabel = "Claude Code uses your Pro login";
   let start: ClaudeStart | null;
@@ -129,51 +161,59 @@ async function claudeChecks(deps: DetectDeps): Promise<readonly [EngineCheck, En
     start = await deps.claudeStart();
   } catch (err) {
     const why = err instanceof Error ? err.message : "Claude could not be prepared.";
-    return [
-      check("claude-installed", installedLabel, true, "ok", "Found."),
-      check("claude-login", loginLabel, true, "fail", why, "Make sure the disk is not full and the data folder is not read-only. Then press Check again."),
-    ];
+    return {
+      checks: [
+        check("claude-installed", installedLabel, true, "ok", "Found."),
+        check("claude-login", loginLabel, true, "fail", why, "Make sure the disk is not full and the data folder is not read-only. Then press Check again."),
+      ],
+      account: { state: "unknown", why: "no-folder" },
+    };
   }
   if (start === null) {
     const fix =
       deps.platform === "win32"
         ? `Install Claude Code with the native Windows installer (${CLAUDE_SETUP_URL}). The npm .cmd shim is not supported.`
         : `Install Claude Code with the native installer (${CLAUDE_SETUP_URL}).`;
-    return [
-      check("claude-installed", installedLabel, true, "fail", "claude was not found on this computer.", fix),
-      check("claude-login", loginLabel, true, "fail", "Skipped because Claude Code is not installed."),
-    ];
+    return {
+      checks: [
+        check("claude-installed", installedLabel, true, "fail", "claude was not found on this computer.", fix),
+        check("claude-login", loginLabel, true, "fail", "Skipped because Claude Code is not installed."),
+      ],
+      account: { state: "not-installed" },
+    };
   }
 
   const installed = check("claude-installed", installedLabel, true, "ok", `Found at ${start.command}`);
   const signInFix = "Open a terminal, run claude, and sign in with your Claude Pro account. Then check again.";
-  const login = (status: EngineCheck["status"], detail: string, fix: string | null = null) =>
-    check("claude-login", loginLabel, true, status, detail, fix);
+  const login = (account: ClaudeAccount, status: EngineCheck["status"], detail: string, fix: string | null = null): ClaudeOutcome => ({
+    checks: [installed, check("claude-login", loginLabel, true, status, detail, fix)],
+    account,
+  });
 
   let res: RunResult;
   try {
     res = await deps.run(start.command, { args: ["auth", "status"], env: start.env, timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
   } catch {
-    return [installed, login("warn", "Could not run claude auth status.", signInFix)];
+    return login({ state: "unknown", why: "not-started" }, "warn", "Could not run claude auth status.", signInFix);
   }
-  if (res.timedOut) return [installed, login("warn", "claude auth status timed out.")];
+  if (res.timedOut) return login({ state: "unknown", why: "timed-out" }, "warn", "claude auth status timed out.");
 
-  const authMethod = parseJson(AuthStatusSchema, res.stdout)?.authMethod ?? null;
-  if (authMethod === "claude.ai") return [installed, login("ok", "Signed in with a Claude subscription.")];
-  if (authMethod === "none" || (authMethod === null && res.exitCode === 1)) {
-    return [installed, login("fail", "Claude Code is not signed in.", signInFix)];
+  const answer = parseJson(AuthStatusSchema, res.stdout);
+  if (answer === null) {
+    // Exit code 1 can mean signed out, but also a version without this command. Claude stays off either way.
+    const status = res.exitCode === 1 ? "fail" : "warn";
+    return login({ state: "unknown", why: "unreadable" }, status, "Could not read the login status from Claude Code.", "Update Claude Code, then check again.");
   }
-  if (authMethod === null) {
-    return [installed, login("warn", "Could not read the login status from Claude Code.", "Update Claude Code, then check again.")];
-  }
-  return [
-    installed,
-    login(
-      "fail",
-      `Claude Code is signed in with "${authMethod}", which is not your Pro subscription.`,
-      "Run claude auth logout in a terminal, then sign in again with your Claude Pro account.",
-    ),
-  ];
+  if (answer.authMethod === "none") return login({ state: "not-signed-in" }, "fail", "Claude Code is not signed in.", signInFix);
+  const method = ClaudeMethodSchema.parse(answer.authMethod);
+  const account: ClaudeAccount = { state: "signed-in", method, endsAt: readTime(answer.loginExpiresAt) };
+  if (method === "claude.ai") return login(account, "ok", "Signed in with a Claude subscription.");
+  return login(
+    account,
+    "fail",
+    `Claude Code is signed in ${method === "other" ? "in a way this app doesn't know" : `with "${method}"`}, which is not your Pro subscription.`,
+    "Run claude auth logout in a terminal, then sign in again with your Claude Pro account.",
+  );
 }
 
 /* ---------- Antigravity CLI (experimental) ---------- */
@@ -187,6 +227,7 @@ const AgyResultSchema = z.object({
 
 interface AgyOutcome {
   readonly check: EngineCheck;
+  readonly signIn: "not-installed" | "not-signed-in" | "signed-in" | "unknown" | "not-asked";
   /** True when this run sent a test prompt, so the result is worth keeping. */
   readonly tested: boolean;
 }
@@ -206,16 +247,19 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
   const signInFix = "Run agy login in a terminal and sign in with your Google AI Pro account. Then press Test Gemini.";
   const result = (status: EngineCheck["status"], detail: string, fix: string | null = null): AgyOutcome => ({
     check: check("antigravity", label, false, status, detail, fix),
+    signIn: "not-asked",
     tested: true,
   });
-  const untested = (status: EngineCheck["status"], detail: string, fix: string | null = null): AgyOutcome => ({
+  const untested = (signIn: AgyOutcome["signIn"], status: EngineCheck["status"], detail: string, fix: string | null = null): AgyOutcome => ({
     check: check("antigravity", label, false, status, detail, fix),
+    signIn,
     tested: false,
   });
 
   const exe = await deps.findExecutable("agy");
   if (exe === null) {
     return untested(
+      "not-installed",
       "warn",
       "agy was not found on this computer, so Gemini can't take work. Claude does all AI work.",
       "Optional. Install Antigravity CLI from antigravity.google and sign in once.",
@@ -225,13 +269,13 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
     // Asked even after a test prompt worked: the sign-in can be lost since then.
     const signedIn = await agySignedIn(deps, exe);
     if (signedIn === false) {
-      return untested("warn", "Antigravity CLI is installed but not signed in.", "Run agy login in a terminal and sign in with your Google AI Pro account.");
+      return untested("not-signed-in", "warn", "Antigravity CLI is installed but not signed in.", "Run agy login in a terminal and sign in with your Google AI Pro account.");
     }
-    if (opts.previousAntigravity) return { check: opts.previousAntigravity, tested: true };
+    if (opts.previousAntigravity) return { check: opts.previousAntigravity, signIn: signedIn === true ? "signed-in" : "unknown", tested: true };
     if (signedIn === true) {
-      return untested("ok", "Signed in. Gemini takes video work; its first real call is the test, and Claude takes over if it fails.");
+      return untested("signed-in", "ok", "Signed in. Gemini takes video work; its first real call is the test, and Claude takes over if it fails.");
     }
-    return untested("warn", `Found at ${exe}. Not tested yet.`, "Press Test Gemini to send one short test prompt.");
+    return untested("unknown", "warn", `Found at ${exe}. Not tested yet.`, "Press Test Gemini to send one short test prompt.");
   }
 
   let res: RunResult;
@@ -274,11 +318,9 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
 
 /* ---------- Antigravity billing ---------- */
 
-async function agyCreditsCheck(deps: DetectDeps): Promise<EngineCheck> {
+function agyCreditsCheck(installed: boolean, billing: AgyBilling): EngineCheck {
   const label = "Antigravity paid AI credits are off";
-  const exe = await deps.findExecutable("agy");
-  if (exe === null) return check("agy-credits", label, false, "warn", "Skipped because Antigravity CLI is not installed.");
-  const billing = await readAgyBilling(deps.readTextFile, deps.homeDir, deps.platform);
+  if (!installed) return check("agy-credits", label, false, "warn", "Skipped because Antigravity CLI is not installed.");
   switch (billing.state) {
     case "off":
       return check("agy-credits", label, false, "ok", "Use AI Credits is off, so Gemini only uses your Google AI Pro quota.");
@@ -290,39 +332,50 @@ async function agyCreditsCheck(deps: DetectDeps): Promise<EngineCheck> {
   }
 }
 
+function geminiAccount(signIn: AgyOutcome["signIn"], billing: AgyBilling): GeminiAccount | null {
+  if (signIn === "not-asked") return null;
+  return signIn === "signed-in" ? { state: signIn, billing } : { state: signIn };
+}
+
 /* ---------- Report ---------- */
 
 export interface DetectResult {
   readonly report: EngineReport;
   /** The Antigravity check, when it reflects a real test prompt (now or earlier). */
   readonly antigravityTest: EngineCheck | null;
+  readonly accounts: Accounts;
 }
 
 export async function detectEnginesDetailed(deps: DetectDeps, opts: DetectOptions): Promise<DetectResult> {
   const now = deps.now ?? (() => new Date());
-  const [claude, ffmpeg, ffprobe, agy, credits] = await Promise.all([
+  const [claude, ffmpeg, ffprobe, agy, billing] = await Promise.all([
     claudeChecks(deps),
     toolCheck(deps, "ffmpeg"),
     toolCheck(deps, "ffprobe"),
     antigravityCheck(deps, opts),
-    agyCreditsCheck(deps),
+    readAgyBilling(deps.readTextFile, deps.homeDir, deps.platform),
   ]);
   const antigravity = agy.check;
+  const credits = agyCreditsCheck(agy.signIn !== "not-installed", billing);
   const apiKeys = apiKeyCheck(deps.env);
-  const checks = [apiKeys, ...claude, antigravity, credits, ffmpeg, ffprobe];
+  const checks = [apiKeys, ...claude.checks, antigravity, credits, ffmpeg, ffprobe];
   const keysOk = apiKeys.status !== "fail";
   const geminiReady = keysOk && antigravity.status === "ok" && credits.status === "ok";
   const report: EngineReport = {
     checkedAt: now().toISOString(),
     ready: checks.every((c) => !c.required || c.status !== "fail"),
     engines: {
-      "claude-cli": keysOk && claude.every((c) => c.status !== "fail"),
+      "claude-cli": keysOk && claude.checks.every((c) => c.status !== "fail"),
       "antigravity-cli": geminiReady,
     },
     transcription: geminiReady,
     checks,
   };
-  return { report, antigravityTest: agy.tested ? antigravity : null };
+  return {
+    report,
+    antigravityTest: agy.tested ? antigravity : null,
+    accounts: { "claude-cli": claude.account, "antigravity-cli": geminiAccount(agy.signIn, billing) },
+  };
 }
 
 export async function detectEngines(deps: DetectDeps, opts: DetectOptions): Promise<EngineReport> {
@@ -334,21 +387,41 @@ export interface EngineMonitor {
   readonly run: (opts: { deep: boolean }) => Promise<EngineReport>;
 }
 
+export interface CheckRequest {
+  readonly deep: boolean;
+  /**
+   * The account that was just signed in or out. A run that is already going may have asked
+   * too early, so another one is queued. For Gemini, a test prompt that was sent with the
+   * account before is forgotten.
+   */
+  readonly changed?: EngineId;
+}
+
+export interface AccountMonitor extends EngineMonitor {
+  readonly run: (opts: CheckRequest) => Promise<EngineReport>;
+  /** What the tools last said about their sign-ins. Null before the first check. */
+  readonly accounts: () => Accounts | null;
+}
+
 /**
  * Runs checks one at a time. A caller who asks while a run is going gets that run's
- * result, unless they asked for a deep run and the current one is quick; then a deep
- * run is queued after it. Runs never overlap, so `latest` is always the newest.
+ * result, unless it can't answer them: they asked for a deep run and it is quick, or an
+ * account was changed since. Then another run is queued after it. Runs never overlap, so
+ * `latest` is always the newest.
  */
 export function createEngineMonitor(
   deps: DetectDeps,
   onReport: (report: EngineReport) => void = () => undefined,
-): EngineMonitor {
+): AccountMonitor {
   let last: EngineReport | null = null;
+  let accounts: Accounts | null = null;
   let lastAgyTest: EngineCheck | null = null;
   let inflight: { deep: boolean; promise: Promise<EngineReport> } | null = null;
 
-  const runOnce = async (deep: boolean): Promise<EngineReport> => {
-    const { report, antigravityTest } = await detectEnginesDetailed(deps, { deep, previousAntigravity: lastAgyTest });
+  const runOnce = async (deep: boolean, changed: EngineId | undefined): Promise<EngineReport> => {
+    if (changed === "antigravity-cli") lastAgyTest = null;
+    const { report, antigravityTest, accounts: found } = await detectEnginesDetailed(deps, { deep, previousAntigravity: lastAgyTest });
+    accounts = { ...found, "antigravity-cli": found["antigravity-cli"] ?? accounts?.["antigravity-cli"] ?? null };
     // A missing or signed-out agy clears the remembered test, so a new one is not judged by it.
     lastAgyTest = antigravityTest;
     last = report;
@@ -358,11 +431,12 @@ export function createEngineMonitor(
 
   return {
     latest: () => last,
-    run: ({ deep }) => {
-      if (inflight !== null && (inflight.deep || !deep)) return inflight.promise;
+    accounts: () => accounts,
+    run: ({ deep, changed }) => {
+      if (inflight !== null && changed === undefined && (inflight.deep || !deep)) return inflight.promise;
       const before = inflight?.promise.catch(() => undefined) ?? Promise.resolve(undefined);
       const promise: Promise<EngineReport> = before
-        .then(() => runOnce(deep))
+        .then(() => runOnce(deep, changed))
         .finally(() => {
           if (inflight?.promise === promise) inflight = null;
         });
