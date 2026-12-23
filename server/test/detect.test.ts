@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createEngineMonitor, detectEngines, type DetectDeps } from "../src/engines/detect.js";
-import type { RunOptions, RunResult } from "../src/proc/run.js";
+import { findTool } from "../src/proc/findTool.js";
+import { childEnv, type RunOptions, type RunResult } from "../src/proc/run.js";
+import { fileError } from "./harness.js";
 
 function result(partial: Partial<RunResult>): RunResult {
   return { exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false, aborted: false, truncated: false, ...partial };
@@ -8,6 +10,8 @@ function result(partial: Partial<RunResult>): RunResult {
 
 const HOME = "/home/u";
 const AGY_CONFIG = `${HOME}/.gemini/config/config.json`;
+const AGY_SETTINGS = `${HOME}/.gemini/antigravity-cli/settings.json`;
+const CLAUDE_FOLDER = "/data/claude-signin";
 const CREDITS_OFF = JSON.stringify({ plugins: {}, userSettings: { useAiCredits: false, themeMode: "dark" } });
 
 interface Fake {
@@ -18,7 +22,12 @@ interface Fake {
   agyLogin?: RunResult;
   /** Antigravity's config.json text, or an Error when it can't be read. */
   agyConfig?: string | Error;
+  /** Antigravity CLI's own settings.json. Left out, there is none. */
+  agySettings?: string;
+  claudeStartFails?: boolean;
   calls?: string[];
+  /** The Claude folder given to each start, with the program's path. */
+  folders?: (readonly [string, string | undefined])[];
 }
 
 function deps(f: Fake = {}): DetectDeps {
@@ -29,13 +38,19 @@ function deps(f: Fake = {}): DetectDeps {
     homeDir: HOME,
     now: () => new Date("2026-12-21T00:00:00Z"),
     findExecutable: (name) => Promise.resolve(found[name] ?? null),
+    claudeStart: () => {
+      if (f.claudeStartFails === true) return Promise.reject(new Error("The app's own folder for Claude could not be made."));
+      const command = found["claude"] ?? null;
+      return Promise.resolve(command === null ? null : { command, env: childEnv({}, CLAUDE_FOLDER), folder: CLAUDE_FOLDER });
+    },
     readTextFile: (file) => {
-      const text = f.agyConfig ?? CREDITS_OFF;
-      if (file !== AGY_CONFIG || text instanceof Error) return Promise.reject(text instanceof Error ? text : new Error("ENOENT"));
-      return Promise.resolve(text);
+      const text = file === AGY_CONFIG ? (f.agyConfig ?? CREDITS_OFF) : file === AGY_SETTINGS ? f.agySettings : undefined;
+      if (text === undefined) return Promise.reject(fileError("ENOENT"));
+      return text instanceof Error ? Promise.reject(text) : Promise.resolve(text);
     },
     run: (command: string, options: RunOptions) => {
       f.calls?.push(`${command} ${options.args.join(" ")}`);
+      f.folders?.push([command, options.env?.["CLAUDE_CONFIG_DIR"]]);
       if (command === "/bin/claude") {
         const auth = f.auth ?? result({ stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "private@example.com" }) });
         return auth instanceof Error ? Promise.reject(auth) : Promise.resolve(auth);
@@ -64,6 +79,21 @@ describe("detectEngines", () => {
     expect(byId(r, "ffmpeg")?.detail).toBe("ffmpeg version 7.0");
     expect(byId(r, "agy-credits")?.detail).toContain("not installed");
     expect(r.checks.some((c) => c.id === ("whisper" as string))).toBe(false);
+  });
+
+  it("asks Claude for its status in the app's own folder, and gives that folder to nothing else", async () => {
+    const folders: (readonly [string, string | undefined])[] = [];
+    await detectEngines(deps({ folders, found: { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: "/bin/agy" } }), deep);
+    expect(folders.length).toBe(4);
+    for (const [command, folder] of folders) expect(folder).toBe(command === "/bin/claude" ? CLAUDE_FOLDER : undefined);
+  });
+
+  it("keeps Claude off, and starts nothing, when its own folder can't be made", async () => {
+    const calls: string[] = [];
+    const r = await detectEngines(deps({ claudeStartFails: true, calls }), quick);
+    expect(byId(r, "claude-login")).toMatchObject({ status: "fail", detail: "The app's own folder for Claude could not be made." });
+    expect(r.engines["claude-cli"]).toBe(false);
+    expect(calls.some((c) => c.startsWith("/bin/claude"))).toBe(false);
   });
 
   it("never echoes account details from claude auth status", async () => {
@@ -166,6 +196,17 @@ describe("detectEngines", () => {
     });
 
     it.each([
+      ["the other credits switch is on", { agySettings: JSON.stringify({ useG1Credits: true }) }, "/config"],
+      ["it uses an API key", { agySettings: JSON.stringify({ modelProvider: "gemini" }) }, "modelProvider"],
+      ["it uses a Google Cloud account", { agyConfig: JSON.stringify({ userSettings: { useAiCredits: false, enableAdc: true } }) }, "enableAdc"],
+    ])("keeps Gemini off and names the setting when %s", async (_label, files, setting) => {
+      const r = await detectEngines(deps({ found: agyFound, ...files }), deep);
+      expect(byId(r, "agy-credits")?.status).toBe("fail");
+      expect(byId(r, "agy-credits")?.fix).toContain(setting);
+      expect(r.engines["antigravity-cli"]).toBe(false);
+    });
+
+    it.each([
       ["the setting is missing", JSON.stringify({ userSettings: {} })],
       ["the file is not JSON", "{oops"],
       ["the file can't be read", new Error("EACCES")],
@@ -219,6 +260,16 @@ describe("createEngineMonitor", () => {
     const later = await monitor.run(quick);
     expect(later.engines["antigravity-cli"]).toBe(true);
     expect(calls.filter((c) => c.startsWith("/bin/agy -p")).length).toBe(1);
+  });
+
+  it("finds a tool that was installed while the app is open", async () => {
+    const installed = new Set<string>();
+    const findExecutable = (name: string) =>
+      findTool(name, { env: { PATH: "/usr/bin" }, platform: "darwin", homeDir: HOME, isExecutable: (file) => Promise.resolve(installed.has(file)), run: () => Promise.reject(new Error("not used")) });
+    const monitor = createEngineMonitor({ ...deps(), findExecutable });
+    expect((await monitor.run(quick)).checks.find((c) => c.id === "ffmpeg")?.status).toBe("fail");
+    installed.add("/opt/homebrew/bin/ffmpeg");
+    expect((await monitor.run(quick)).checks.find((c) => c.id === "ffmpeg")?.status).toBe("ok");
   });
 
   it("reports every run to the callback", async () => {

@@ -1,4 +1,5 @@
 export * from "./engines.js";
+export * from "./connections.js";
 export * from "./platforms.js";
 export * from "./bots.js";
 export * from "./registry.js";

@@ -3,21 +3,42 @@ import { access, constants } from "node:fs/promises";
 import path from "node:path";
 import { BLOCKED_API_KEY_VARS } from "@powsy/shared";
 
-/** Environment variables that must never reach a child process: API keys that would bypass the subscriptions. */
-const BLOCKED_ENV_KEYS: ReadonlySet<string> = new Set(BLOCKED_API_KEY_VARS);
+/**
+ * Variables that must never reach a child process, because each one can move AI work
+ * from the user's plans to something that is billed, or to another server.
+ */
+const REMOVED_VARS: ReadonlySet<string> = new Set([
+  ...BLOCKED_API_KEY_VARS,
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_PROFILE",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "AGY_ADC_AUTH",
+  // Points at the user's normal Claude folder, which the app never uses.
+  "CLAUDE_CONFIG_DIR",
+]);
+/** Claude Code has one of these per cloud provider, and adds new ones. */
+const REMOVED_PREFIX = "CLAUDE_CODE_USE_";
+
+declare const cleaned: unique symbol;
+/** Variables that went through `childEnv`. Nothing else can be given to a child process. */
+export type ChildEnv = NodeJS.ProcessEnv & { readonly [cleaned]: true };
 
 /**
- * Copy of `base` without blocked keys. Windows treats env names case-insensitively,
- * so the comparison is done on upper-cased names on every platform.
+ * Copy of `base` without the variables above. Windows treats env names case-insensitively,
+ * so the comparison is done on upper-cased names on every platform. `claudeFolder` is
+ * where a Claude process keeps its sign-in; only `createClaudeStarter` passes it.
  */
-export function childEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function childEnv(base: NodeJS.ProcessEnv, claudeFolder?: string): ChildEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined) continue;
-    if (BLOCKED_ENV_KEYS.has(key.toUpperCase())) continue;
+    const name = key.toUpperCase();
+    if (REMOVED_VARS.has(name) || name.startsWith(REMOVED_PREFIX)) continue;
     out[key] = value;
   }
-  return out;
+  if (claudeFolder !== undefined) out["CLAUDE_CONFIG_DIR"] = claudeFolder;
+  return out as ChildEnv;
 }
 
 /** Reads an env var by name, case-insensitively (needed for `Path` on Windows). */
@@ -44,20 +65,22 @@ async function defaultIsExecutable(file: string): Promise<boolean> {
   }
 }
 
+/** The folders in a PATH-style list. */
+export function splitPath(list: string, platform: NodeJS.Platform): string[] {
+  return list
+    .split(platform === "win32" ? ";" : ":")
+    .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
+    .filter((d) => d.length > 0);
+}
+
 /**
- * Finds `name` on PATH and returns its absolute path, or null.
+ * Finds `name` in `dirs`, in that order, and returns its full path, or null.
  * On Windows only real executables (.exe, .com) are accepted, because the app never
  * runs a shell, and .cmd/.bat shims need one.
  */
-export async function findExecutable(name: string, deps: FindExecutableDeps): Promise<string | null> {
+export async function findInFolders(name: string, dirs: readonly string[], deps: Omit<FindExecutableDeps, "env">): Promise<string | null> {
   const isExecutable = deps.isExecutable ?? defaultIsExecutable;
   const pathMod = deps.platform === "win32" ? path.win32 : path.posix;
-  const delimiter = deps.platform === "win32" ? ";" : ":";
-  const dirs = (readEnv(deps.env, "PATH") ?? "")
-    .split(delimiter)
-    .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
-    .filter((d) => d.length > 0);
-
   const candidates =
     deps.platform === "win32"
       ? /\.(exe|com)$/i.test(name)
@@ -74,10 +97,17 @@ export async function findExecutable(name: string, deps: FindExecutableDeps): Pr
   return null;
 }
 
+/** Finds `name` on PATH and returns its absolute path, or null. */
+export function findExecutable(name: string, deps: FindExecutableDeps): Promise<string | null> {
+  return findInFolders(name, splitPath(readEnv(deps.env, "PATH") ?? "", deps.platform), deps);
+}
+
 export interface RunOptions {
   readonly args: readonly string[];
   readonly timeoutMs: number;
   readonly cwd?: string;
+  /** Variables for the child. Left out, it gets the app's own, cleaned. Claude needs the ones from its starter. */
+  readonly env?: ChildEnv;
   readonly signal?: AbortSignal;
   /** Text written to stdin. stdin is always closed so the child never waits on it. */
   readonly stdin?: string;
@@ -129,6 +159,13 @@ class CappedBuffer {
   }
 }
 
+const CLAUDE_PROGRAM = /^claude(\.(exe|com))?$/i;
+
+/** Claude without the app's folder would use the sign-in of the user's other work. */
+function isClaudeWithoutFolder(command: string, env: ChildEnv): boolean {
+  return CLAUDE_PROGRAM.test(path.basename(command)) && (env["CLAUDE_CONFIG_DIR"] ?? "").length === 0;
+}
+
 /**
  * Runs a program with an argument array: no shell, no string commands, so file names
  * and AI output can never be interpreted as shell syntax. The child is killed on
@@ -138,6 +175,11 @@ export function runProcess(command: string, options: RunOptions): Promise<RunRes
   return new Promise<RunResult>((resolve, reject) => {
     if (options.signal?.aborted) {
       reject(new ProcessStartError(command, "ABORT_ERR", options.signal.reason));
+      return;
+    }
+    const env = options.env ?? childEnv(process.env);
+    if (isClaudeWithoutFolder(command, env)) {
+      reject(new Error("Claude can only be started with the app's own folder."));
       return;
     }
 
@@ -150,7 +192,7 @@ export function runProcess(command: string, options: RunOptions): Promise<RunRes
 
     const child = spawn(command, [...options.args], {
       cwd: options.cwd,
-      env: childEnv(process.env),
+      env,
       shell: false,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],

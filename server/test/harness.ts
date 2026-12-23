@@ -3,8 +3,11 @@ import { access } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { EngineReport } from "@powsy/shared";
+import { claudeSignInDir } from "../src/config.js";
 import { openDatabase, type Db } from "../src/db/database.js";
 import { MIGRATIONS, runMigrations, type Migration } from "../src/db/migrations.js";
+import { agyConfigPath, agySettingsPath } from "../src/engines/agyConfig.js";
+import { createClaudeStarter, type ClaudeStarter } from "../src/engines/claudeStart.js";
 import type { EngineMonitor } from "../src/engines/detect.js";
 import { Pipeline } from "../src/pipeline/orchestrator.js";
 import type { RunOptions, RunResult } from "../src/proc/run.js";
@@ -19,13 +22,21 @@ export function result(partial: Partial<RunResult> = {}): RunResult {
 }
 
 export const HOME = "/home/test";
-export const AGY_CONFIG_PATH = path.join(HOME, ".gemini", "config", "config.json");
+export const AGY_CONFIG_PATH = agyConfigPath(HOME, process.platform);
+export const AGY_SETTINGS_PATH = agySettingsPath(HOME, process.platform);
+
+/** A file error as Node reports it, such as ENOENT for a missing file. */
+export function fileError(code: string): Error {
+  return Object.assign(new Error(`${code}: made up for a test`), { code });
+}
 
 export interface Call {
   readonly command: string;
   readonly args: readonly string[];
   readonly cwd: string | undefined;
   readonly stdin: string | undefined;
+  /** The Claude folder the program was given. Undefined for every other program. */
+  readonly claudeFolder: string | undefined;
 }
 
 export const PROBE_MP4 = JSON.stringify({
@@ -36,6 +47,7 @@ export const PROBE_MP4 = JSON.stringify({
   format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2", duration: "12.5" },
 });
 
+const WRONG_FOLDER = "Claude was started without the app's own folder.";
 const FFMPEG_FILTERS = ["ass", "tonemap", "zscale"].map((name) => ` .. ${name}  V->V  A filter.`).join("\n");
 const LOUDNESS_REPORT = '{ "input_i": "-14.0" }';
 
@@ -87,6 +99,8 @@ export interface Harness {
   clock: Date;
   report: EngineReport;
   agyConfig: string;
+  /** Antigravity CLI's own settings file. Null: there is none, as on a fresh install. */
+  agySettings: string | null;
   probe: (file: string) => RunResult;
   /** Answers an FFmpeg run instead of the default below; null leaves it to the default. */
   ffmpeg: (call: Call) => RunResult | null;
@@ -97,6 +111,8 @@ export interface Harness {
   readonly cleanup: () => void;
   readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
   readonly findExecutable: (name: string) => Promise<string | null>;
+  readonly claudeStart: ClaudeStarter;
+  readonly readTextFile: (file: string) => Promise<string>;
 }
 
 export function readyReport(gemini: boolean): EngineReport {
@@ -115,6 +131,8 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
   const db = openDatabase(":memory:");
   runMigrations(db, migrations);
   const calls: Call[] = [];
+  const claudeFolder = claudeSignInDir(dataDir);
+  const findExecutable = (name: string): Promise<string | null> => Promise.resolve(`/bin/${name}`);
 
   const h: Harness = {
     db,
@@ -123,6 +141,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
     clock: new Date("2026-12-21T02:00:00.000Z"), // 10:00 in Manila, a Monday
     report: readyReport(true),
     agyConfig: JSON.stringify({ userSettings: { useAiCredits: false } }),
+    agySettings: null,
     probe: () => result({ stdout: PROBE_MP4 }),
     ffmpeg: () => null,
     claude: () => claudeOk(captionsFor(["tiktok"])),
@@ -131,10 +150,14 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
     cleanup: () => {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });
+      // A refused start can be hidden by a fallback, so it is checked again here.
+      if (calls.some((c) => c.command === "/bin/claude" && c.claudeFolder !== claudeFolder)) throw new Error(WRONG_FOLDER);
     },
     run: (command, options) => {
-      const call: Call = { command, args: options.args, cwd: options.cwd, stdin: options.stdin };
+      const call: Call = { command, args: options.args, cwd: options.cwd, stdin: options.stdin, claudeFolder: options.env?.["CLAUDE_CONFIG_DIR"] };
       calls.push(call);
+      // So every test that reaches Claude also proves it got the app's folder.
+      if (command === "/bin/claude" && call.claudeFolder !== claudeFolder) return Promise.reject(new Error(WRONG_FOLDER));
       if (command === "/bin/ffprobe") return Promise.resolve(h.probe(options.args[options.args.length - 1] ?? ""));
       if (command === "/bin/ffmpeg") {
         const own = h.ffmpeg(call);
@@ -152,7 +175,14 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
       if (command === "/bin/agy") return Promise.resolve(h.agy(call));
       return Promise.resolve(result({ exitCode: 127 }));
     },
-    findExecutable: (name) => Promise.resolve(`/bin/${name}`),
+    findExecutable,
+    // The user's own folder is set here, as it can be on a real computer. It must never be used.
+    claudeStart: createClaudeStarter({ env: { PATH: "/bin", CLAUDE_CONFIG_DIR: "/home/test/.claude" }, folder: claudeFolder, findExecutable }),
+    readTextFile: (file) => {
+      if (file === AGY_CONFIG_PATH) return Promise.resolve(h.agyConfig);
+      if (file === AGY_SETTINGS_PATH && h.agySettings !== null) return Promise.resolve(h.agySettings);
+      return Promise.reject(fileError("ENOENT"));
+    },
     engines: {
       latest: () => h.report,
       run: () => Promise.resolve(h.report),
@@ -166,6 +196,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
     engines: h.engines,
     run: h.run,
     findExecutable: h.findExecutable,
+    claudeStart: h.claudeStart,
     fileExists: async (file) => {
       try {
         await access(file);
@@ -174,7 +205,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
         return false;
       }
     },
-    readTextFile: (file) => (file === AGY_CONFIG_PATH ? Promise.resolve(h.agyConfig) : Promise.reject(new Error("ENOENT"))),
+    readTextFile: h.readTextFile,
     homeDir: HOME,
     platform: process.platform,
     now: () => h.clock,

@@ -1,6 +1,6 @@
 import type { CliCallOutcome, EngineId } from "@powsy/shared";
 import { z } from "zod";
-import type { RunOptions, RunResult } from "../proc/run.js";
+import type { ChildEnv, RunOptions, RunResult } from "../proc/run.js";
 
 /*
  * One-shot calls to the two subscription CLIs. Both are asked for JSON that matches
@@ -51,6 +51,12 @@ export type EngineAttempt<T> =
       readonly usage: EngineUsage;
       readonly durationMs: number;
     };
+
+/** The program to start. A `ClaudeStart` fits; Claude can't be started without its variables. */
+export interface ToolStart {
+  readonly command: string;
+  readonly env?: ChildEnv;
+}
 
 export interface EngineRunDeps {
   readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
@@ -218,7 +224,7 @@ function parseOutput(engine: EngineId, stdout: string): Parsed | null {
 }
 
 /** Runs one call. Never throws for CLI problems; they come back as a failed attempt. */
-export async function callEngineOnce<T>(deps: EngineRunDeps, exe: string, req: EngineRequest<T>): Promise<EngineAttempt<T>> {
+export async function callEngineOnce<T>(deps: EngineRunDeps, tool: ToolStart, req: EngineRequest<T>): Promise<EngineAttempt<T>> {
   const started = deps.now().getTime();
   const elapsed = (): number => Math.max(0, deps.now().getTime() - started);
   const noUsage: EngineUsage = { inputTokens: null, outputTokens: null };
@@ -235,12 +241,13 @@ export async function callEngineOnce<T>(deps: EngineRunDeps, exe: string, req: E
 
   let res: RunResult;
   try {
-    res = await deps.run(exe, {
+    res = await deps.run(tool.command, {
       args: req.engine === "claude-cli" ? claudeArgs(req) : agyArgs(req),
       cwd: req.cwd,
       timeoutMs: req.timeoutMs,
       maxOutputBytes: MAX_OUTPUT_BYTES,
       stdin: req.engine === "claude-cli" ? req.prompt : "",
+      ...(tool.env ? { env: tool.env } : {}),
       ...(req.signal ? { signal: req.signal } : {}),
     });
   } catch (err) {

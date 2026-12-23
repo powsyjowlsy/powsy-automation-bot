@@ -6,7 +6,8 @@ import {
 } from "@powsy/shared";
 import { z } from "zod";
 import { readEnv, type RunOptions, type RunResult } from "../proc/run.js";
-import { AGY_CREDITS_FIX, readAgyCredits } from "./agyConfig.js";
+import { readAgyBilling } from "./agyConfig.js";
+import type { ClaudeStart, ClaudeStarter } from "./claudeStart.js";
 
 /**
  * AI Engines preflight. Checks, without spending quota unless asked:
@@ -16,7 +17,8 @@ import { AGY_CREDITS_FIX, readAgyCredits } from "./agyConfig.js";
  * - Antigravity CLI (`agy`) is signed in (optional, experimental). Signed in counts as ready:
  *   the first real call is the test, and the pipeline falls back to Claude if it fails.
  *   A "deep" run sends one test prompt for anyone who wants to check sooner.
- * - Antigravity's paid AI credits are switched off (agy is only used while they are)
+ * - Antigravity can only use the Google AI plan: no paid credits, Google Cloud account or
+ *   API key (agy is only used while that is so)
  * No local AI model is used: speech is understood by Gemini through agy.
  * Account details printed by the CLIs (emails, org names) are never copied into the report.
  */
@@ -27,6 +29,7 @@ export interface DetectDeps {
   /** The user's home folder, where Antigravity keeps its settings. */
   readonly homeDir: string;
   readonly findExecutable: (name: string) => Promise<string | null>;
+  readonly claudeStart: ClaudeStarter;
   readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
   readonly readTextFile: (file: string) => Promise<string>;
   readonly now?: () => Date;
@@ -79,17 +82,17 @@ function apiKeyCheck(env: NodeJS.ProcessEnv): EngineCheck {
 
 function ffmpegFix(platform: NodeJS.Platform): string {
   return platform === "darwin"
-    ? "Install FFmpeg with Homebrew (brew install ffmpeg), then restart the app."
+    ? "Install FFmpeg with Homebrew (brew install ffmpeg), then press Check again."
     : platform === "win32"
-      ? "Install FFmpeg (winget install Gyan.FFmpeg), then restart the app."
-      : "Install FFmpeg with your package manager, then restart the app.";
+      ? "Install FFmpeg (winget install Gyan.FFmpeg), then press Check again."
+      : "Install FFmpeg with your package manager, then press Check again.";
 }
 
 async function toolCheck(deps: DetectDeps, id: "ffmpeg" | "ffprobe"): Promise<EngineCheck> {
   const label = id === "ffmpeg" ? "FFmpeg is installed" : "ffprobe is installed";
   const fix = ffmpegFix(deps.platform);
   const exe = await deps.findExecutable(id);
-  if (exe === null) return check(id, label, true, "fail", `${id} was not found on PATH.`, fix);
+  if (exe === null) return check(id, label, true, "fail", `${id} was not found on this computer.`, fix);
   try {
     const res = await deps.run(exe, { args: ["-version"], timeoutMs: 10_000, maxOutputBytes: SMALL_OUTPUT });
     const firstLine = res.stdout.split(/\r?\n/, 1)[0]?.trim() ?? "";
@@ -121,26 +124,35 @@ function parseJson<T>(schema: z.ZodType<T>, text: string): T | null {
 async function claudeChecks(deps: DetectDeps): Promise<readonly [EngineCheck, EngineCheck]> {
   const installedLabel = "Claude Code is installed";
   const loginLabel = "Claude Code uses your Pro login";
-  const exe = await deps.findExecutable("claude");
-  if (exe === null) {
+  let start: ClaudeStart | null;
+  try {
+    start = await deps.claudeStart();
+  } catch (err) {
+    const why = err instanceof Error ? err.message : "Claude could not be prepared.";
+    return [
+      check("claude-installed", installedLabel, true, "ok", "Found."),
+      check("claude-login", loginLabel, true, "fail", why, "Make sure the disk is not full and the data folder is not read-only. Then press Check again."),
+    ];
+  }
+  if (start === null) {
     const fix =
       deps.platform === "win32"
         ? `Install Claude Code with the native Windows installer (${CLAUDE_SETUP_URL}). The npm .cmd shim is not supported.`
         : `Install Claude Code with the native installer (${CLAUDE_SETUP_URL}).`;
     return [
-      check("claude-installed", installedLabel, true, "fail", "claude was not found on PATH.", fix),
+      check("claude-installed", installedLabel, true, "fail", "claude was not found on this computer.", fix),
       check("claude-login", loginLabel, true, "fail", "Skipped because Claude Code is not installed."),
     ];
   }
 
-  const installed = check("claude-installed", installedLabel, true, "ok", `Found at ${exe}`);
+  const installed = check("claude-installed", installedLabel, true, "ok", `Found at ${start.command}`);
   const signInFix = "Open a terminal, run claude, and sign in with your Claude Pro account. Then check again.";
   const login = (status: EngineCheck["status"], detail: string, fix: string | null = null) =>
     check("claude-login", loginLabel, true, status, detail, fix);
 
   let res: RunResult;
   try {
-    res = await deps.run(exe, { args: ["auth", "status"], timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
+    res = await deps.run(start.command, { args: ["auth", "status"], env: start.env, timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
   } catch {
     return [installed, login("warn", "Could not run claude auth status.", signInFix)];
   }
@@ -195,7 +207,7 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
   if (exe === null) {
     return untested(
       "warn",
-      "agy was not found on PATH, so Gemini can't take work. Claude does all AI work.",
+      "agy was not found on this computer, so Gemini can't take work. Claude does all AI work.",
       "Optional. Install Antigravity CLI from antigravity.google and sign in once.",
     );
   }
@@ -254,27 +266,21 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
     : result("warn", "The test prompt did not succeed.", signInFix);
 }
 
-/* ---------- Antigravity paid credits ---------- */
+/* ---------- Antigravity billing ---------- */
 
 async function agyCreditsCheck(deps: DetectDeps): Promise<EngineCheck> {
   const label = "Antigravity paid AI credits are off";
   const exe = await deps.findExecutable("agy");
   if (exe === null) return check("agy-credits", label, false, "warn", "Skipped because Antigravity CLI is not installed.");
-  const credits = await readAgyCredits(deps.readTextFile, deps.homeDir, deps.platform);
-  switch (credits.state) {
+  const billing = await readAgyBilling(deps.readTextFile, deps.homeDir, deps.platform);
+  switch (billing.state) {
     case "off":
       return check("agy-credits", label, false, "ok", "Use AI Credits is off, so Gemini only uses your Google AI Pro quota.");
     case "on":
-      return check(
-        "agy-credits",
-        label,
-        false,
-        "fail",
-        "Use AI Credits is on, so Gemini could buy credits when your quota runs out. Gemini stays off until it is turned off.",
-        AGY_CREDITS_FIX,
-      );
+    case "wrong-account":
+      return check("agy-credits", label, false, "fail", `${billing.reason} Gemini stays off until this is changed.`, billing.fix);
     case "unknown":
-      return check("agy-credits", label, false, "warn", `${credits.reason} Gemini stays off until this is confirmed.`, AGY_CREDITS_FIX);
+      return check("agy-credits", label, false, "warn", `${billing.reason} Gemini stays off until this is confirmed.`, billing.fix);
   }
 }
 

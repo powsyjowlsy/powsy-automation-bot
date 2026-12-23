@@ -4,8 +4,9 @@ import { z } from "zod";
 import { agyArgs, callEngineOnce, claudeArgs, parseResetAt, tidyMessage, type EngineRequest } from "../src/engines/cli.js";
 import { BudgetExhaustedError, EngineFailedError, EngineSetupError, QuotaError, callEngine, chooseEngine } from "../src/engines/engineCalls.js";
 import { createBatch } from "../src/pipeline/batches.js";
-import type { RunOptions, RunResult } from "../src/proc/run.js";
-import { AGY_CONFIG_PATH, HOME, agyOk, claudeOk, createHarness, readyReport, result, type Harness } from "./harness.js";
+import { claudeSignInDir } from "../src/config.js";
+import { childEnv, type RunOptions, type RunResult } from "../src/proc/run.js";
+import { HOME, agyOk, claudeOk, createHarness, readyReport, result, type Harness } from "./harness.js";
 
 const Answer = z.object({ caption: z.string() });
 const schema = { type: "object", properties: { caption: { type: "string" } }, required: ["caption"] };
@@ -13,6 +14,10 @@ const schema = { type: "object", properties: { caption: { type: "string" } }, re
 function req(over: Partial<EngineRequest<{ caption: string }>> = {}): EngineRequest<{ caption: string }> {
   return { engine: "claude-cli", prompt: "Write one caption.", schema: Answer, jsonSchema: schema, timeoutMs: 60_000, modelHint: null, cwd: "/work", ...over };
 }
+
+const FOLDER = "/data/claude-signin";
+const CLAUDE = { command: "/bin/claude", env: childEnv({ PATH: "/bin" }, FOLDER) };
+const AGY = { command: "/bin/agy" };
 
 const clock = { now: () => new Date("2026-12-21T02:00:00.000Z") };
 const runner = (res: RunResult, seen: RunOptions[] = []) => ({
@@ -41,16 +46,17 @@ describe("CLI arguments", () => {
 describe("callEngineOnce", () => {
   it("returns Claude's structured output and token counts", async () => {
     const seen: RunOptions[] = [];
-    const r = await callEngineOnce(runner(claudeOk({ caption: "Hi" }), seen), "/bin/claude", req());
+    const r = await callEngineOnce(runner(claudeOk({ caption: "Hi" }), seen), CLAUDE, req());
     expect(r).toMatchObject({ ok: true, value: { caption: "Hi" }, usage: { inputTokens: 9002, outputTokens: 150 } });
     expect(seen[0]?.stdin).toBe("Write one caption.");
     expect(seen[0]?.cwd).toBe("/work");
+    expect(seen[0]?.env).toBe(CLAUDE.env);
   });
 
   it("reads agy's structured output, or JSON in its response", async () => {
-    const a = await callEngineOnce(runner(agyOk({ caption: "A" })), "/bin/agy", req({ engine: "antigravity-cli" }));
+    const a = await callEngineOnce(runner(agyOk({ caption: "A" })), AGY, req({ engine: "antigravity-cli" }));
     expect(a).toMatchObject({ ok: true, value: { caption: "A" }, usage: { inputTokens: 35000 } });
-    const b = await callEngineOnce(runner(result({ stdout: JSON.stringify({ status: "SUCCESS", response: '{"caption":"B"}' }) })), "/bin/agy", req({ engine: "antigravity-cli" }));
+    const b = await callEngineOnce(runner(result({ stdout: JSON.stringify({ status: "SUCCESS", response: '{"caption":"B"}' }) })), AGY, req({ engine: "antigravity-cli" }));
     expect(b).toMatchObject({ ok: true, value: { caption: "B" } });
   });
 
@@ -58,28 +64,28 @@ describe("callEngineOnce", () => {
     const reset = Math.floor(new Date("2026-12-21T05:00:00.000Z").getTime() / 1000);
     const quota = await callEngineOnce(
       runner(result({ exitCode: 1, stdout: JSON.stringify({ type: "result", subtype: "success", is_error: true, result: `Claude AI usage limit reached|${reset}` }) })),
-      "/bin/claude",
+      CLAUDE,
       req(),
     );
     expect(quota).toMatchObject({ ok: false, outcome: "quota", retryable: false });
     expect(quota.ok ? null : quota.resetAt?.toISOString()).toBe("2026-12-21T05:00:00.000Z");
 
-    const auth = await callEngineOnce(runner(result({ exitCode: 1, stderr: "Not logged in. Please run /login" })), "/bin/claude", req());
+    const auth = await callEngineOnce(runner(result({ exitCode: 1, stderr: "Not logged in. Please run /login" })), CLAUDE, req());
     expect(auth).toMatchObject({ ok: false, outcome: "auth", retryable: false });
 
-    const slow = await callEngineOnce(runner(result({ timedOut: true, exitCode: null })), "/bin/claude", req());
+    const slow = await callEngineOnce(runner(result({ timedOut: true, exitCode: null })), CLAUDE, req());
     expect(slow).toMatchObject({ ok: false, outcome: "timeout", retryable: true });
 
-    const shape = await callEngineOnce(runner(claudeOk({ wrong: 1 })), "/bin/claude", req());
+    const shape = await callEngineOnce(runner(claudeOk({ wrong: 1 })), CLAUDE, req());
     expect(shape).toMatchObject({ ok: false, outcome: "bad-output", retryable: true });
 
-    const agyQuota = await callEngineOnce(runner(result({ exitCode: 1, stdout: JSON.stringify({ status: "ERROR", error: "RESOURCE_EXHAUSTED: quota" }) })), "/bin/agy", req({ engine: "antigravity-cli" }));
+    const agyQuota = await callEngineOnce(runner(result({ exitCode: 1, stdout: JSON.stringify({ status: "ERROR", error: "RESOURCE_EXHAUSTED: quota" }) })), AGY, req({ engine: "antigravity-cli" }));
     expect(agyQuota).toMatchObject({ ok: false, outcome: "quota" });
   });
 
   it("refuses an agy prompt too long for a Windows command line", async () => {
     const seen: RunOptions[] = [];
-    const r = await callEngineOnce(runner(agyOk({ caption: "x" }), seen), "/bin/agy", req({ engine: "antigravity-cli", prompt: "x".repeat(30_000) }));
+    const r = await callEngineOnce(runner(agyOk({ caption: "x" }), seen), AGY, req({ engine: "antigravity-cli", prompt: "x".repeat(30_000) }));
     expect(r).toMatchObject({ ok: false, outcome: "failed", retryable: false });
     expect(seen).toEqual([]);
   });
@@ -108,7 +114,8 @@ describe("callEngine", () => {
     run: h.run,
     now: () => h.clock,
     findExecutable: h.findExecutable,
-    readTextFile: (f: string) => (f === AGY_CONFIG_PATH ? Promise.resolve(h.agyConfig) : Promise.reject(new Error("ENOENT"))),
+    claudeStart: h.claudeStart,
+    readTextFile: h.readTextFile,
     homeDir: HOME,
     platform: process.platform,
     sleep: () => Promise.resolve(),
@@ -149,6 +156,47 @@ describe("callEngine", () => {
     await expect(callEngine(deps(), ctx(), req({ engine: "antigravity-cli" }))).rejects.toBeInstanceOf(EngineSetupError);
     expect(used()).toBe(0);
     expect(h.calls).toEqual([]);
+  });
+
+  it.each([
+    ["the other paid credits switch is on", { agySettings: JSON.stringify({ useG1Credits: true }) }],
+    ["the other settings file is broken", { agySettings: "{oops" }],
+    ["it uses an API key", { agySettings: JSON.stringify({ modelProvider: "gemini" }) }],
+    ["it uses a Google Cloud account", { agyConfig: JSON.stringify({ userSettings: { useAiCredits: false, enableAdc: true } }) }],
+  ])("won't call agy when %s", async (_label, files) => {
+    Object.assign(h, files);
+    await expect(callEngine(deps(), ctx(), req({ engine: "antigravity-cli" }))).rejects.toThrow(/Gemini was not called/);
+    expect(used()).toBe(0);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("checks the billing settings again before a retry", async () => {
+    h.agy = () => {
+      h.agySettings = JSON.stringify({ useG1Credits: true });
+      return result({ timedOut: true, exitCode: null });
+    };
+    await expect(callEngine(deps(), ctx(), req({ engine: "antigravity-cli" }))).rejects.toBeInstanceOf(EngineSetupError);
+    expect(h.calls.length).toBe(1);
+  });
+
+  it("starts Claude in the app's own folder on every try, and gives agy no Claude folder", async () => {
+    let n = 0;
+    h.claude = () => (++n < 2 ? claudeOk({ nope: true }) : claudeOk({ caption: "second time" }));
+    h.agy = () => agyOk({ caption: "G" });
+    await callEngine(deps(), ctx(), req());
+    await callEngine(deps(), ctx(), req({ engine: "antigravity-cli" }));
+    const folder = claudeSignInDir(h.dataDir);
+    expect(h.calls.map((c) => [c.command, c.claudeFolder])).toEqual([
+      ["/bin/claude", folder],
+      ["/bin/claude", folder],
+      ["/bin/agy", undefined],
+    ]);
+  });
+
+  it("says so when a CLI is missing, and spends no budget", async () => {
+    await expect(callEngine({ ...deps(), claudeStart: () => Promise.resolve(null) }, ctx(), req())).rejects.toBeInstanceOf(EngineSetupError);
+    await expect(callEngine({ ...deps(), findExecutable: () => Promise.resolve(null) }, ctx(), req({ engine: "antigravity-cli" }))).rejects.toBeInstanceOf(EngineSetupError);
+    expect(used()).toBe(0);
   });
 
   it("falls back to Claude when Gemini isn't ready", () => {

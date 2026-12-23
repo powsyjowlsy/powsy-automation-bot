@@ -28,6 +28,14 @@ export function defaultRepoRoot(): string {
   return path.resolve(here, "..", "..");
 }
 
+/**
+ * Where the app's own Claude sign-in lives. Claude Code fills it; the app never lists or
+ * opens files in it. It is inside the data folder, so a test copy has its own.
+ */
+export function claudeSignInDir(dataDir: string): string {
+  return path.join(dataDir, "claude-signin");
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv, repoRoot: string): AppConfig {
   const parsed = EnvSchema.safeParse(env);
   if (!parsed.success) {

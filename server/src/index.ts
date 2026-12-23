@@ -2,15 +2,17 @@ import { access, constants, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { defaultRepoRoot, loadConfig } from "./config.js";
+import { claudeSignInDir, defaultRepoRoot, loadConfig } from "./config.js";
 import { appendLog } from "./db/botLog.js";
 import { openDatabase } from "./db/database.js";
 import { runMigrations } from "./db/migrations.js";
+import { createClaudeStarter } from "./engines/claudeStart.js";
 import { createEngineMonitor } from "./engines/detect.js";
 import { logEngineReport } from "./engines/logReport.js";
 import { Pipeline } from "./pipeline/orchestrator.js";
 import { Worker } from "./pipeline/worker.js";
-import { findExecutable, runProcess } from "./proc/run.js";
+import { findTool } from "./proc/findTool.js";
+import { runProcess } from "./proc/run.js";
 import { newSessionToken } from "./security/localGuard.js";
 import { APP_NAME, buildServer } from "./server.js";
 
@@ -51,9 +53,10 @@ async function main(): Promise<void> {
     }
 
     const now = (): Date => new Date();
-    const find = (name: string): Promise<string | null> => findExecutable(name, { env: process.env, platform: process.platform });
-    const readTextFile = (file: string): Promise<string> => readFile(file, "utf8");
     const homeDir = os.homedir();
+    const find = (name: string): Promise<string | null> => findTool(name, { env: process.env, platform: process.platform, homeDir, run: runProcess });
+    const claudeStart = createClaudeStarter({ env: process.env, folder: claudeSignInDir(config.dataDir), findExecutable: find });
+    const readTextFile = (file: string): Promise<string> => readFile(file, "utf8");
 
     const engines = createEngineMonitor(
       {
@@ -61,6 +64,7 @@ async function main(): Promise<void> {
         platform: process.platform,
         homeDir,
         findExecutable: find,
+        claudeStart,
         run: runProcess,
         readTextFile,
       },
@@ -78,6 +82,7 @@ async function main(): Promise<void> {
       engines,
       run: runProcess,
       findExecutable: find,
+      claudeStart,
       fileExists,
       readTextFile,
       homeDir,

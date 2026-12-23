@@ -1,7 +1,8 @@
 import type { BotId, CliCallOutcome, EngineId, EngineReport } from "@powsy/shared";
 import type { Db } from "../db/database.js";
-import { readAgyCredits } from "./agyConfig.js";
-import { callEngineOnce, type EngineRequest, type EngineRunDeps, type EngineUsage } from "./cli.js";
+import { readAgyBilling } from "./agyConfig.js";
+import type { ClaudeStarter } from "./claudeStart.js";
+import { callEngineOnce, type EngineRequest, type EngineRunDeps, type EngineUsage, type ToolStart } from "./cli.js";
 
 /*
  * The quota guard. Every AI CLI call, retries included, first claims one unit of its
@@ -88,6 +89,7 @@ export function recordCliCall(db: Db, r: CallRecord): void {
 export interface EngineCallDeps extends EngineRunDeps {
   readonly db: Db;
   readonly findExecutable: (name: string) => Promise<string | null>;
+  readonly claudeStart: ClaudeStarter;
   readonly readTextFile: (file: string) => Promise<string>;
   readonly homeDir: string;
   readonly platform: NodeJS.Platform;
@@ -104,7 +106,16 @@ export interface CallContext {
   readonly onRetry?: (message: string) => void;
 }
 
-const EXECUTABLE: Readonly<Record<EngineId, string>> = { "claude-cli": "claude", "antigravity-cli": "agy" };
+async function findEngine(deps: EngineCallDeps, engine: EngineId): Promise<ToolStart> {
+  if (engine === "claude-cli") {
+    const claude = await deps.claudeStart();
+    if (claude === null) throw new EngineSetupError("Claude Code was not found on this computer.");
+    return claude;
+  }
+  const agy = await deps.findExecutable("agy");
+  if (agy === null) throw new EngineSetupError("Antigravity CLI was not found on this computer.");
+  return { command: agy };
+}
 
 /** 2 s, 4 s, 8 s... plus up to 1 s of jitter, capped at 30 s. */
 export function retryDelayMs(attempt: number, random: () => number = Math.random): number {
@@ -127,16 +138,13 @@ export function chooseEngine(assigned: EngineId, report: EngineReport): { engine
  * QuotaError, EngineSetupError or EngineFailedError; returns the checked answer.
  */
 export async function callEngine<T>(deps: EngineCallDeps, ctx: CallContext, req: EngineRequest<T>): Promise<T> {
-  const exe = await deps.findExecutable(EXECUTABLE[req.engine]);
-  if (exe === null) throw new EngineSetupError(`${EXECUTABLE[req.engine]} was not found on PATH.`);
+  const tool = await findEngine(deps, req.engine);
 
   for (let attempt = 0; ; attempt++) {
-    // Checked before every agy call, not just at startup: the setting can change any time.
+    // Checked before every agy call, not just at startup: the settings can change any time.
     if (req.engine === "antigravity-cli") {
-      const credits = await readAgyCredits(deps.readTextFile, deps.homeDir, deps.platform);
-      if (credits.state !== "off") {
-        throw new EngineSetupError("Antigravity's Use AI Credits setting is not confirmed off, so Gemini was not called.");
-      }
+      const billing = await readAgyBilling(deps.readTextFile, deps.homeDir, deps.platform);
+      if (billing.state !== "off") throw new EngineSetupError(`${billing.reason} Gemini was not called.`);
     }
     if (!claimCliCall(deps.db, ctx.batchId)) {
       const row = deps.db.prepare("SELECT cli_calls_budget AS b FROM batches WHERE id = ?").get(ctx.batchId);
@@ -145,7 +153,7 @@ export async function callEngine<T>(deps: EngineCallDeps, ctx: CallContext, req:
     }
 
     const startedAt = deps.now();
-    const res = await callEngineOnce(deps, exe, req);
+    const res = await callEngineOnce(deps, tool, req);
     recordCliCall(deps.db, {
       batchId: ctx.batchId,
       bot: ctx.bot,
