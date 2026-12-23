@@ -18,7 +18,9 @@ const detail: VideoDetail = {
     status: "ready",
     createdAt: "2026-12-21T10:00:00.000Z",
     note: null,
+    edit: null,
   },
+  edits: [],
   transcript: { videoId: "v1", source: "antigravity-cli", language: "tl-en", text: "Grabe ang sarap nito", onScreen: "A bowl of noodles", createdAt: "2026-12-21T10:01:00.000Z" },
   captions: [{ videoId: "v1", platform: "tiktok", caption: "Sarap!", hashtags: ["#food"] }],
   posts: [{ id: "p1", videoId: "v1", platform: "tiktok", scheduledAtUtc: "2026-12-21T10:00:00.000Z", status: "ready", timezone: "Asia/Manila", localLabel: "Mon 18:00 after office", visibility: "scheduled", batchId: "b1" }],
@@ -38,6 +40,13 @@ describe("VideoDetailModal", () => {
     expect(screen.getByRole("button", { name: "Copy TikTok caption" })).toBeTruthy();
     expect(screen.getByText("Mon 18:00 after office")).toBeTruthy();
     expect(screen.getByText("Ready, set to schedule on the platform")).toBeTruthy();
+  });
+
+  it("puts the edited clip before the transcript", async () => {
+    const { api } = fakeApi();
+    render(<VideoDetailModal id="v1" api={api} onClosed={() => undefined} />);
+    await screen.findByText("Grabe ang sarap nito");
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Edited clip", "Transcript", "Captions", "Posts", "Note"]);
   });
 
   it("counts live, blocks a 4001-character note and saves at 4000 (AC-13)", async () => {

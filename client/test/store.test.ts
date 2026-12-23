@@ -18,6 +18,7 @@ function video(id: string): StoredVideo {
     status: "queued",
     createdAt: "2026-12-21T10:00:00.000Z",
     note: null,
+    edit: null,
   };
 }
 

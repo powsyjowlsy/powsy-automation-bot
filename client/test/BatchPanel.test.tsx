@@ -20,6 +20,11 @@ describe("BatchPanel", () => {
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run selected" }).disabled).toBe(true);
   });
 
+  it("says what a video usually costs", () => {
+    render(<BatchPanel />);
+    expect(screen.getByText(/A video usually takes 3 AI calls: Gemini watches it \(about 1 to 3 minutes for a one-minute clip\), Claude reviews the edit, and Claude writes the captions\./)).toBeTruthy();
+  });
+
   it("runs only the ticked videos", () => {
     appStore.setState({ selectedVideoIds: ["v1", "v2"] });
     render(<BatchPanel />);

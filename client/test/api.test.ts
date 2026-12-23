@@ -147,7 +147,9 @@ describe("answers and errors", () => {
         status: "ready",
         createdAt: "2026-12-21T10:00:00.000Z",
         note: null,
+        edit: null,
       },
+      edits: [],
       transcript: null,
       captions: [],
       posts: [
@@ -156,6 +158,28 @@ describe("answers and errors", () => {
     };
     const { api } = setup(() => json(200, detail));
     await expect(api.fetchVideo("v1")).resolves.toEqual(detail);
+  });
+});
+
+describe("edited clips", () => {
+  const video = { id: "v1", originalName: "a.mp4", sha256: "a".repeat(64), storedPath: "C:/x/a.mp4", audioPath: null, durationMs: null, width: null, height: null, sizeBytes: 1, batchTag: null, status: "ready", createdAt: "2026-12-21T10:00:00.000Z", note: null };
+  const summary = { attempt: 2, mode: "edit", state: "passed", outcome: "passed" };
+
+  it("keeps each video's edit summary", async () => {
+    const { api } = setup(() => json(200, { videos: [{ ...video, edit: summary }] }));
+    await expect(api.fetchVideos()).resolves.toEqual([{ ...video, edit: summary }]);
+  });
+
+  it("keeps the edits in a video's detail and refuses one that is not whole", async () => {
+    const edit = { ...summary, id: "e2", batchId: "b1", error: null, sourceDurationMs: 2000, durationMs: 1000, width: 1080, height: 1920, sizeBytes: 5, cutCount: 1, cutMs: 1000, captionsBurned: false, notes: [], review: null, hasClip: true, createdAt: "2026-12-21T10:00:00.000Z" };
+    const detail = { video: { ...video, edit: summary }, transcript: null, captions: [], posts: [], edits: [edit] };
+    await expect(setup(() => json(200, detail)).api.fetchVideo("v1")).resolves.toEqual(detail);
+    await expect(setup(() => json(200, { ...detail, edits: [{ id: "e2" }] })).api.fetchVideo("v1")).rejects.toThrow("unexpected answer");
+  });
+
+  it("builds the clip's address", () => {
+    const { api } = setup(() => json(200, {}));
+    expect(api.clipUrl("v 1", "e/1")).toBe("/api/videos/v%201/edits/e%2F1/clip");
   });
 });
 
@@ -223,6 +247,7 @@ const storedVideo = {
   status: "queued",
   createdAt: "2026-12-21T10:00:00.000Z",
   note: null,
+  edit: null,
 };
 
 describe("uploadVideo", () => {

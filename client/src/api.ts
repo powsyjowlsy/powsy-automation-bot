@@ -11,6 +11,8 @@ import {
   PostStatusSchema,
   TranscriptSchema,
   VideoAssetSchema,
+  VideoEditSchema,
+  VideoEditSummarySchema,
   VisibilitySchema,
   type AppSettings,
   type Batch,
@@ -75,8 +77,8 @@ function loadedSettingsSchema<K extends BotId>(id: K): z.ZodType<LoadedSettings<
   });
 }
 
-/** A video row as the server stores it: VideoAsset plus the creator's note. */
-export const StoredVideoSchema = VideoAssetSchema.extend({ note: z.string().nullable() });
+/** A video row as the server stores it: VideoAsset, the creator's note and its newest edit. */
+export const StoredVideoSchema = VideoAssetSchema.extend({ note: z.string().nullable(), edit: VideoEditSummarySchema.nullable() });
 export type StoredVideo = z.infer<typeof StoredVideoSchema>;
 const VideosSchema = z.object({ videos: z.array(StoredVideoSchema) });
 
@@ -107,6 +109,8 @@ export const VideoDetailSchema = z.object({
   transcript: TranscriptSchema.nullable(),
   captions: z.array(StoredCaptionSchema),
   posts: z.array(StoredPostSchema),
+  /** Newest first. */
+  edits: z.array(VideoEditSchema),
 });
 export type VideoDetail = z.infer<typeof VideoDetailSchema>;
 
@@ -336,6 +340,11 @@ export function createApi(deps: ApiDeps) {
 
     fetchVideo: (id: string, signal?: AbortSignal): Promise<VideoDetail> => {
       return getJson(`/api/videos/${encodeURIComponent(id)}`, VideoDetailSchema, signal);
+    },
+
+    /** The address the player streams an edited clip from. */
+    clipUrl: (videoId: string, editId: string): string => {
+      return `/api/videos/${encodeURIComponent(videoId)}/edits/${encodeURIComponent(editId)}/clip`;
     },
 
     saveVideoNote: async (id: string, note: string | null): Promise<string | null> => {

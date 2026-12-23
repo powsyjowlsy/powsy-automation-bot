@@ -6,10 +6,10 @@ It runs on your own computer (Windows or macOS) and uses no paid API keys, only:
 
 - **Claude Code** signed in with your **Claude Pro** account (`claude -p`). The default AI engine.
 - **Antigravity CLI** signed in with your **Google AI Pro** account (`agy -p`). Gemini watches and listens to each video through it, so the SEO bot knows what is said (Taglish included) and what is on screen. Optional: without it, Claude looks at still frames instead and hears nothing. Gemini CLI no longer accepts Google AI Pro sign-ins, so it is not used.
-- **FFmpeg**, for checking videos, pulling out audio and, later, editing.
+- **FFmpeg**, for checking videos, pulling out audio and editing them. Drawing captions needs a build with the `ass` filter, and converting HDR clips one with `zscale` and `tonemap`; without them that step is skipped with a note.
 - **Claude in Chrome**, for uploading posts ("Hand to Claude").
 
-> Status: prototype, phase 2 of 5. The pipeline runs on the server: upload, Loader checks, Gemini listening, SEO captions, Scheduler, Bot Manager audit and the Hand to Claude package, with a live Bot log. Video Editor and RVS Revise pass clips through unchanged until phase 5. The canvas and settings windows arrive in phase 3.
+> Status: prototype, phase 5 of 5. All the stages run: upload, Loader checks, editing, review, Gemini listening, SEO captions, Scheduler, Bot Manager audit and the Hand to Claude package, with a live Bot log. Uploading to the platforms is done by Claude in Chrome.
 
 No AI model runs on your computer. All AI work goes through your Claude Pro and Google AI Pro subscriptions.
 
@@ -43,10 +43,23 @@ Settings, via environment variables:
 | `POWSY_DATA_DIR` | `./data` | Database and media (git-ignored) |
 | `POWSY_MAX_UPLOAD_MB` | `4096` | Largest video the app accepts |
 
+## What the Video Editor does
+
+For each video it makes a new MP4 in `data/edited`. Your original file is never changed, and the app keeps every finished clip.
+
+- Cuts quiet parts (by default, stretches under -35 dB that last 0.6 seconds or more). A clip that is mostly quiet is left uncut.
+- Fits the picture to 1080 x 1920 at 30 fps. Wide and square videos keep their whole picture, over a blurred copy of it.
+- Evens out the loudness (by default to -14 LUFS). An almost silent clip is left alone.
+- Optionally adds your watermark image, and draws captions on the video. Captions are off by default; when on, Gemini listens for their timing, which uses one more AI call per video.
+
+Size, frame rate, cuts, loudness, watermark and captions are set in the bot's settings. With editing off, the original file goes on unchanged.
+
+RVS Revise then reviews the clip: Claude looks at still frames, or Gemini watches it, depending on the engine you pick. It can send the clip back to be edited again (up to 2 times by default) with softer or no cuts, a later start or no captions. A clip that still has a problem is reported by the audit, as a warning or, if you choose Block posting, as something to fix first.
+
 ## How a batch runs
 
 1. **Upload.** `POST /api/videos?name=clip.mp4` with the raw file as the body. The file streams to `data/staging`, is hashed (the same file twice is refused), and must be a format the Loader accepts and that ffprobe confirms.
-2. **Run everything.** `POST /api/batches` takes every queued video, or the `videoIds` you send. Stages run in order: Loader (16 kHz mono WAV), SEO (Gemini watches the video, then Claude writes captions), Scheduler, Bot Manager audit. In step-by-step mode the batch waits after each stage for `POST /api/batches/:id/continue`.
+2. **Run everything.** `POST /api/batches` takes every queued video, or the `videoIds` you send. Stages run in order: Loader (16 kHz mono WAV), Video Editor (FFmpeg), RVS Revise (one AI review per edit), SEO (Gemini watches the original video, then Claude writes captions), Scheduler, Bot Manager audit. In step-by-step mode the batch waits after each stage for `POST /api/batches/:id/continue`.
 3. **Hand to Claude.** When the audit passes, `GET /api/batches/:id/handoff` returns the copy-paste package for Claude in Chrome. `POST /api/batches/:id/handed` marks those posts as handed over.
 
 The Bot log streams live at `GET /api/log/stream` (server-sent events; reconnecting resumes where it left off).
@@ -67,6 +80,7 @@ The Bot log streams live at `GET /api/log/stream` (server-sent events; reconnect
 npm run dev                        # builds shared, then the API server with reload
 npm run dev --workspace client     # UI on http://127.0.0.1:5173 (proxies /api)
 npm run check                      # typecheck + lint + tests
+npm run check:media                # editing checks on made-up clips, with your FFmpeg
 ```
 
 ## How it stays safe
