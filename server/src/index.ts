@@ -15,6 +15,7 @@ import { Worker } from "./pipeline/worker.js";
 import { findTool } from "./proc/findTool.js";
 import { runProcess } from "./proc/run.js";
 import { openSignInWindow } from "./proc/signInWindow.js";
+import { onStopRequest } from "./proc/stopSignals.js";
 import { newSessionToken } from "./security/localGuard.js";
 import { APP_NAME, buildServer } from "./server.js";
 
@@ -144,12 +145,7 @@ async function main(): Promise<void> {
           process.exit(0);
         });
     };
-    process.once("SIGINT", () => {
-      shutdown("SIGINT");
-    });
-    process.once("SIGTERM", () => {
-      shutdown("SIGTERM");
-    });
+    onStopRequest(process, shutdown);
 
     await app.listen({ host: config.host, port: config.port });
     worker.start();
