@@ -8,7 +8,7 @@ import { z } from "zod";
 
 export interface Silence {
   readonly startSec: number;
-  /** Null: it runs to the end of the clip. */
+  /** Null: it runs to the end of the sound. */
   readonly endSec: number | null;
 }
 
@@ -41,11 +41,6 @@ export function parseSilences(stderr: string): Silence[] {
   return silences;
 }
 
-/** The edit ends where the shorter of picture and sound ends. */
-export function editLengthMs(videoMs: number, audioMs: number | null): number {
-  return audioMs === null ? videoMs : Math.min(videoMs, audioMs);
-}
-
 export function frameCount(durationMs: number, fps: number): number {
   return Math.floor((durationMs / 1000) * fps + 0.001);
 }
@@ -56,7 +51,10 @@ function startFrame(startAtMs: number, fps: number): number {
 }
 
 export interface CutInput {
+  /** Where the picture ends, and the edit with it. */
   readonly durationMs: number;
+  /** Where the sound ends; the rest of the picture is kept over silence. Null without sound. */
+  readonly soundMs: number | null;
   readonly fps: number;
   readonly silences: readonly Silence[];
   readonly trim: EditTrim;
@@ -117,10 +115,18 @@ function dropCrowdedCuts(cuts: KeepRange[], fps: number): void {
   }
 }
 
+/** The first frame that starts after the sound has ended, or the edit's end when the sound lasts that long. */
+function soundFrames({ durationMs, soundMs, fps }: CutInput, total: number): number {
+  return Math.min(total, Math.ceil((Math.min(durationMs, soundMs ?? durationMs) / 1000) * fps - EPSILON));
+}
+
 function silenceCuts(input: CutInput, total: number): KeepRange[] {
   const { fps, trim } = input;
   if (trim === "off") return [];
-  const endSec = input.durationMs / 1000;
+  const endSec = Math.min(input.durationMs, input.soundMs ?? input.durationMs) / 1000;
+  // Picture that is left after the sound is never cut, and stays long enough not to be a flash.
+  const heardFrames = soundFrames(input, total);
+  const lastCut = heardFrames === total ? total : Math.min(heardFrames, total - Math.ceil(MIN_PIECE_SEC * fps - EPSILON));
   const shortest = trim === "softer" ? 2 * input.minDurationSec : input.minDurationSec;
   const pad = PADDING_SEC[trim];
   const oneFrame = 1 / fps;
@@ -128,9 +134,9 @@ function silenceCuts(input: CutInput, total: number): KeepRange[] {
   let cuts: KeepRange[] = [];
   for (const s of mergeSilences(input.silences, endSec)) {
     if (s.end - s.start < shortest - EPSILON) continue;
-    // Against the very start or end of the clip there is no speech to leave room for.
+    // Against the very start or end of the sound there is no speech to leave room for.
     const from = s.start < oneFrame ? 0 : Math.ceil((s.start + pad) * fps - EPSILON);
-    const to = s.end > endSec - oneFrame ? total : Math.min(total, Math.floor((s.end - pad) * fps + EPSILON));
+    const to = s.end > endSec - oneFrame ? lastCut : Math.min(lastCut, Math.floor((s.end - pad) * fps + EPSILON));
     if (to - from >= MIN_CUT_FRAMES) cuts.push({ from, to });
   }
   dropCrowdedCuts(cuts, fps);
@@ -148,10 +154,12 @@ export function planCuts(input: CutInput): CutPlan {
   const total = frameCount(input.durationMs, fps);
   if (total <= 0) return { keeps: [], cutCount: 0, cutMs: 0, note: null };
 
-  let keeps = gaps(silenceCuts(input, total), total);
+  const cuts = silenceCuts(input, total);
+  const cutFrames = cuts.reduce((sum, c) => sum + size(c), 0);
+  let keeps = gaps(cuts, total);
   let note: string | null = null;
-  const kept = keeps.reduce((sum, k) => sum + size(k), 0);
-  if (kept < total && (kept < total / 2 || kept < MIN_KEPT_SEC * fps)) {
+  // Silence that only fills up a short sound says nothing about how quiet the clip is.
+  if (cutFrames > 0 && (cutFrames > soundFrames(input, total) / 2 || total - cutFrames < MIN_KEPT_SEC * fps)) {
     keeps = [{ from: 0, to: total }];
     note = QUIET_NOTE;
   }

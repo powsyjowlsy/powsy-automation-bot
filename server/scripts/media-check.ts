@@ -58,6 +58,7 @@ interface Options {
   readonly size?: string;
   readonly settings?: Partial<EditorParams>;
   readonly captions?: RenderEditInput["captions"];
+  readonly startAtMs?: number;
 }
 
 async function edit(name: string, source: string, options: Options = {}): Promise<RenderedEdit> {
@@ -69,7 +70,7 @@ async function edit(name: string, source: string, options: Options = {}): Promis
       source,
       settings: { ...DEFAULT_EDITOR, resolution: { width, height }, ...options.settings },
       trim: "normal",
-      startAtMs: 0,
+      startAtMs: options.startAtMs ?? 0,
       reason: null,
       captions: options.captions ?? null,
       maxLengthMs: null,
@@ -132,6 +133,14 @@ async function inStep(name: string, made: RenderedEdit): Promise<void> {
   const planned = made.plan.keeps.reduce((sum, k) => sum + k.to - k.from, 0);
   report(gap <= 100, `${name}, sound and picture`, `${gap.toFixed(0)} ms apart`);
   report(frames <= planned && frames >= planned - 2, `${name}, frame count`, `${frames} of ${planned} planned`);
+}
+
+/** Both tracks of the finished file are as long as expected. */
+async function lasts(name: string, made: RenderedEdit, seconds: number): Promise<void> {
+  const info = await streams(made.outputPath);
+  const [picture, sound] = ["video", "audio"].map((type) => Number(info.streams.find((s) => s.codec_type === type)?.duration));
+  const right = (track: number | undefined): boolean => track !== undefined && Math.abs(track - seconds) <= 0.1;
+  report(right(picture) && right(sound), `${name}, length`, `picture ${picture?.toFixed(3)} s, sound ${sound?.toFixed(3)} s`);
 }
 
 async function cutsAndFit(): Promise<void> {
@@ -344,9 +353,41 @@ async function noStoredLength(): Promise<void> {
 
 async function shortSound(): Promise<void> {
   const source = file("short-sound.mp4");
-  await make([...lavfi(flat("270x480", 10)), ...lavfi(tone(3)), ...FAST, source]);
+  await make([...lavfi(flat("270x480", 20)), ...lavfi(tone(3)), ...FAST, source]);
   const made = await edit("short-sound", source, { size: "270x480" });
-  report(made.result.notes.length === 1 && Math.abs((made.result.durationMs ?? 0) - 3000) <= 100, "short sound", made.result.notes.join(" "));
+  await lasts("short sound", made, 20);
+  const { stderr } = await run(ffmpeg, ["-nostdin", "-hide_banner", "-nostats", "-i", made.outputPath, "-vn", "-af", "silencedetect=noise=-60dB:d=1", "-f", "null", "-"]);
+  const quietFrom = Number(/silence_start:\s*([\d.]+)/.exec(stderr)?.[1]);
+  const { lufs } = await heard(made.outputPath);
+  report(
+    made.plan.cutCount === 0 && Math.abs(quietFrom - 3) <= 0.1 && Math.abs(lufs + 14) <= 1.5 && made.result.notes.length === 1,
+    "short sound, silence",
+    `silent from ${quietFrom.toFixed(2)} s, ${lufs} LUFS. ${made.result.notes.join(" ")}`,
+  );
+
+  const late = await edit("short-sound-late", source, { size: "270x480", startAtMs: 5000 });
+  await lasts("short sound, started after it ends", late, 15);
+}
+
+/** Quiet from 1 to 2 s and from 4 s to the end of the sound at 5 s; the picture turns white when the sound returns. */
+async function shortSoundWithQuiet(): Promise<void> {
+  const source = file("short-quiet.mp4");
+  await make([
+    ...lavfi("color=c=black:size=270x480:rate=30:duration=20,drawbox=color=white:t=fill:enable='gte(t,1.999)'"),
+    ...lavfi(tone(5, "between(t,1,2)+gte(t,4)")), ...FAST, source,
+  ]);
+  const made = await edit("short-quiet", source, { size: "270x480" });
+  await lasts("short sound with quiet parts", made, 18.3);
+  const white = await firstEnd(made.outputPath, ["-an", "-vf", "blackdetect=d=0.1"], "black_end");
+  const sound = await soundReturns(made.outputPath);
+  report(made.plan.cutCount === 2 && Math.abs(white - sound) <= 0.05, "short sound with quiet parts, cuts", `kept frames ${made.plan.keeps.flatMap((k) => [k.from, k.to]).join(" ")}, flash at ${white.toFixed(2)} s, sound at ${sound.toFixed(2)} s`);
+}
+
+async function shortPicture(): Promise<void> {
+  const source = file("short-picture.mp4");
+  await make([...lavfi(flat("270x480", 5)), ...lavfi(tone(8)), ...FAST, source]);
+  const made = await edit("short-picture", source, { size: "270x480" });
+  await lasts("short picture", made, 5);
 }
 
 async function widePixels(): Promise<void> {
@@ -409,6 +450,8 @@ try {
     ["late sound", lateSound],
     ["no stored length", noStoredLength],
     ["short sound", shortSound],
+    ["short sound with quiet parts", shortSoundWithQuiet],
+    ["short picture", shortPicture],
     ["wide pixels", widePixels],
   ];
   // Two at a time: the clips don't share anything.

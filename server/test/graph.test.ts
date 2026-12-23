@@ -71,10 +71,14 @@ describe("sound graph", () => {
   const whole = { fps: 30, keeps: BASE.keeps, sourceFrames: 300 } as const;
 
   it("makes one audio block per video frame and selects with the same frames", () => {
-    expect(audioGraph(whole, null)).toBe("[0:a:0]aresample=48000:async=1:first_pts=0,asetnsamples=n=1600:p=1,asetpts=N/SR/TB[a]");
+    expect(audioGraph(whole, null)).toBe("[0:a:0]aresample=48000:async=1:first_pts=0,apad=whole_len=480000,asetnsamples=n=1600:p=1,asetpts=N/SR/TB[a]");
     expect(audioGraph({ ...whole, fps: 60, keeps: CUTS, sourceFrames: 600 }, "volume=2.00dB")).toBe(
-      "[0:a:0]aresample=48000:async=1:first_pts=0,asetnsamples=n=800:p=1,aselect='between(n,0,153)+between(n,222,299)',asetpts=N/SR/TB,volume=2.00dB[a]",
+      "[0:a:0]aresample=48000:async=1:first_pts=0,apad=whole_len=480000,asetnsamples=n=800:p=1,aselect='between(n,0,153)+between(n,222,299)',asetpts=N/SR/TB,volume=2.00dB[a]",
     );
+  });
+
+  it("fills sound up with silence to the end of the longer track, before anything is cut", () => {
+    expect(audioGraph({ ...whole, sourceFrames: 330 }, null)).toContain("first_pts=0,apad=whole_len=528000,asetnsamples=n=1600:p=1,aselect='between(n,0,299)'");
   });
 });
 

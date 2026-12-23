@@ -344,10 +344,10 @@ describe("making the edited clip", () => {
   it("finds the length of a clip that doesn't store one", async () => {
     sourceProbe = { known: false };
     trackEnds = { v: "10000000", a: "9000000" };
-    outputProbe = { seconds: 9 };
     const made = await renderEdit(deps(), input());
     expect(only("length")).toHaveLength(2);
-    expect(made.plan).toMatchObject({ keeps: [{ from: 0, to: 270 }], sourceDurationMs: 10_000 });
+    expect(made.plan).toMatchObject({ keeps: [{ from: 0, to: 300 }], sourceDurationMs: 10_000 });
+    expect(argAfter(only("render")[0], "-filter_complex")).toContain("apad=whole_len=480000");
   });
 
   it("gives up only when reading the whole clip gives no length either", async () => {
@@ -361,13 +361,40 @@ describe("making the edited clip", () => {
   });
 
   it.each([
-    [{ seconds: 20, soundSeconds: 3 }, 3, ["The sound ends 17.0 s before the picture, so the clip ends there too."]],
+    [{ seconds: 20, soundSeconds: 3 }, 20, ["The sound ends 17.0 s before the picture, so the rest of the clip is silent."]],
     [{ seconds: 8, soundSeconds: 10 }, 8, ["The picture ends 2.0 s before the sound, so the clip ends there too."]],
-    [{ seconds: 10, soundSeconds: 9 }, 9, []],
+    [{ seconds: 10, soundSeconds: 9 }, 10, []],
   ])("says when one track ends well before the other", async (from, seconds, notes) => {
     sourceProbe = from;
     outputProbe = { seconds };
     expect((await renderEdit(deps(), input())).result.notes).toEqual(notes);
+  });
+
+  it("fills short sound with silence, in the measured sound and in the clip", async () => {
+    sourceProbe = { seconds: 20, soundSeconds: 5 };
+    outputProbe = { seconds: 18.3 };
+    silences = "silence_start: 1\nsilence_end: 2\nsilence_start: 4\nsilence_end: 5\n";
+    const made = await renderEdit(deps(), input());
+    expect(made.plan).toMatchObject({ keeps: [{ from: 0, to: 33 }, { from: 57, to: 123 }, { from: 150, to: 600 }], cutCount: 2 });
+    for (const s of [...only("measure"), ...only("render")]) expect(argAfter(s, "-filter_complex")).toContain("apad=whole_len=960000");
+  });
+
+  it("holds a clip with filled sound to the longest length", async () => {
+    sourceProbe = { seconds: 20, soundSeconds: 3 };
+    await expect(renderEdit(deps(), input({ maxLengthMs: 15_000 }))).rejects.toThrow("The new edit would be 20.0 s long; the longest allowed is 15 s.");
+  });
+
+  it("draws no caption past the end of the sound", async () => {
+    sourceProbe = { seconds: 20, soundSeconds: 3 };
+    outputProbe = { seconds: 20 };
+    const heard = [
+      { startSec: 1, endSec: 6, text: "Sulit ito" },
+      { startSec: 7, endSec: 9, text: "Not heard" },
+    ];
+    await renderEdit(deps(), input({ captions: { lines: heard } }));
+    const ass = readFileSync(path.join(workDir(), "captions.ass"), "utf8");
+    expect(ass).toContain("0:00:01.00,0:00:03.00,");
+    expect(ass).not.toContain("Not heard");
   });
 
   it("passes the shape of the pixels on to the graph", async () => {

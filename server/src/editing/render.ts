@@ -3,7 +3,7 @@ import path from "node:path";
 import type { EditorParams, EditPlan, EditResult, EditTrim } from "@powsy/shared";
 import { MediaError, probeFile, type ProbeInfo, type Runner } from "../media/probe.js";
 import { buildAss, cleanLines, mapLines, snapLines, type CaptionLine, type SpeechLine } from "./captions.js";
-import { editLengthMs, frameCount, parseSilences, planCuts, type Silence } from "./cuts.js";
+import { frameCount, parseSilences, planCuts, type Silence } from "./cuts.js";
 import { audioGraph, detectArgs, HDR_NOTE, isHdr, lengthArgs, measureArgs, renderArgs, videoGraph, type CutGraphInput } from "./graph.js";
 import { clampGain, correctGain, gainChain, isAlmostSilent, loudnessNote, measureFilter, parseLoudness, SILENT_NOTE, type LoudnessTry } from "./loudness.js";
 import { watermarkProblem } from "./watermark.js";
@@ -143,8 +143,10 @@ export interface RenderedEdit {
 
 function unevenTracksNote(pictureMs: number, soundMs: number | null): string | null {
   if (soundMs === null || Math.abs(pictureMs - soundMs) <= UNEVEN_TRACKS_MS) return null;
-  const [first, second] = soundMs < pictureMs ? ["sound", "picture"] : ["picture", "sound"];
-  return `The ${first} ends ${(Math.abs(pictureMs - soundMs) / 1000).toFixed(1)} s before the ${second}, so the clip ends there too.`;
+  const seconds = (Math.abs(pictureMs - soundMs) / 1000).toFixed(1);
+  return soundMs < pictureMs
+    ? `The sound ends ${seconds} s before the picture, so the rest of the clip is silent.`
+    : `The picture ends ${seconds} s before the sound, so the clip ends there too.`;
 }
 
 function checkMaxLength(lengthMs: number, maxLengthMs: number | null): void {
@@ -181,7 +183,6 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
   const pictureMs = info.hasVideo ? (info.videoDurationMs ?? (await readLength(deps, source, "v"))) : null;
   if (pictureMs === null) throw new MediaError("FFmpeg could not tell how long this video's picture is.");
   const soundMs = hasAudio ? (info.audioDurationMs ?? (await readLength(deps, source, "a"))) : null;
-  const lengthMs = editLengthMs(pictureMs, soundMs);
   const fileMs = info.durationMs ?? Math.max(pictureMs, soundMs ?? 0);
 
   const trim: EditTrim = settings.trimSilence.enabled ? input.trim : "off";
@@ -192,7 +193,7 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
   const needsSilences = hasAudio && (trim !== "off" || (captions?.lines?.length ?? 0) > 0);
   const silences = needsSilences ? await detectSilences(deps, { input: source, noiseDb, minDurationSec, lengthMs: fileMs }) : [];
 
-  const cuts = planCuts({ durationMs: lengthMs, fps, silences, trim, minDurationSec, startAtMs: input.startAtMs });
+  const cuts = planCuts({ durationMs: pictureMs, soundMs, fps, silences, trim, minDurationSec, startAtMs: input.startAtMs });
   if (cuts.keeps.length === 0) throw new MediaError("This video is too short to edit.");
   const cut: CutGraphInput = { fps, keeps: cuts.keeps, sourceFrames: frameCount(Math.max(pictureMs, soundMs ?? 0), fps) };
   const plannedMs = (cuts.keeps.reduce((sum, k) => sum + k.to - k.from, 0) * 1000) / fps;
@@ -209,7 +210,8 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
   let captionsWanted = captions !== null;
   let captionNote: string | null = null;
   if (captions !== null && captions.lines !== null) {
-    const seconds = lengthMs / 1000;
+    // Nothing is said after the sound has ended.
+    const seconds = Math.min(pictureMs, soundMs ?? pictureMs) / 1000;
     drawn = mapLines(snapLines(cleanLines(captions.lines, seconds), silences, seconds), cuts.keeps, fps);
     if (captions.lines.length === 0) {
       captionsWanted = false;

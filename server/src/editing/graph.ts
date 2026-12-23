@@ -96,6 +96,8 @@ export function videoGraph(input: VideoGraphInput): string {
 export function audioGraph(input: CutGraphInput, tail: string | null): string {
   const filters = [
     `aresample=${SAMPLE_RATE}:async=1:first_pts=0`,
+    // Sound that ends before the picture goes on as silence; longer sound is left as it is.
+    `apad=whole_len=${(input.sourceFrames * SAMPLE_RATE) / input.fps}`,
     `asetnsamples=n=${SAMPLE_RATE / input.fps}:p=1`,
     ...(wholeClip(input) ? [] : [`aselect='${selectExpression(input.keeps)}'`]),
     "asetpts=N/SR/TB",
