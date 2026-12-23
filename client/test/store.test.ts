@@ -105,6 +105,26 @@ describe("batch actions", () => {
   });
 });
 
+describe("reading the batch", () => {
+  it("takes its own error away once the batch can be read again", async () => {
+    const fetchBatches = vi.fn<Api["fetchBatches"]>().mockRejectedValueOnce(new ApiError("Can't reach the Powsy server.", 0)).mockResolvedValue([]);
+    const store = createAppStore(fakeApi({ fetchBatches }));
+    await store.getState().refreshBatch();
+    expect(store.getState().batchError).toBe("Can't reach the Powsy server.");
+    await store.getState().refreshBatch();
+    expect(store.getState().batchError).toBeNull();
+  });
+
+  it("keeps the reason why a batch was refused", async () => {
+    const startBatch = vi.fn(() => Promise.reject(new ApiError("No videos are waiting.", 409)));
+    const fetchBatches = vi.fn(() => Promise.resolve([]));
+    const store = createAppStore(fakeApi({ startBatch, fetchBatches }));
+    await store.getState().runBatch([]);
+    await store.getState().refreshBatch();
+    expect(store.getState().batchError).toBe("No videos are waiting.");
+  });
+});
+
 describe("affiliate mode", () => {
   it("shows what the server saved", async () => {
     const saveAppSettings = vi.fn(() => Promise.resolve({ affiliateMode: false }));

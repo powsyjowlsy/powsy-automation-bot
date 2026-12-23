@@ -111,6 +111,8 @@ export function createAppStore(api: Api): StoreApi<AppState> {
   let refreshing: Promise<void> | null = null;
   let refreshAgain = false;
   let pressesAtRefresh = 0;
+  /** What the last failed read of the batch said. It shares its place with the reason why a start was refused. */
+  let batchReadError: string | null = null;
 
   return createStore<AppState>()((set, get) => {
     function patchUpload(id: string, patch: Partial<UploadRow>): void {
@@ -332,9 +334,11 @@ export function createAppStore(api: Api): StoreApi<AppState> {
       refreshBatch: async () => {
         try {
           const [latest] = await api.fetchBatches();
-          set({ batch: latest ?? null, batchLoaded: true });
+          set((s) => ({ batch: latest ?? null, batchLoaded: true, batchError: s.batchError === batchReadError ? null : s.batchError }));
+          batchReadError = null;
         } catch (err) {
-          set({ batchError: messageOf(err), batchLoaded: true });
+          batchReadError = messageOf(err);
+          set({ batchError: batchReadError, batchLoaded: true });
         }
       },
 
