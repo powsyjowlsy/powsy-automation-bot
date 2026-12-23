@@ -1,4 +1,18 @@
-import { EditPlanSchema, EditResultSchema, EditReviewSchema, EditStateSchema, type EditPlan, type EditResult, type EditReview, type EditState, type ReviewOutcome } from "@powsy/shared";
+import {
+  EditPlanSchema,
+  EditResultSchema,
+  EditReviewSchema,
+  EditStateSchema,
+  VideoEditSchema,
+  VideoEditSummarySchema,
+  type EditPlan,
+  type EditResult,
+  type EditReview,
+  type EditState,
+  type ReviewOutcome,
+  type VideoEdit,
+  type VideoEditSummary,
+} from "@powsy/shared";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Db } from "../db/database.js";
@@ -128,6 +142,67 @@ export function latestClipEdit(db: Db, videoId: string, batchId: string): Stored
 /** The edit this batch posts: the newest with a clip, or one that keeps the original. Null when there is none. */
 export function finalEdit(db: Db, videoId: string, batchId: string): StoredEdit | null {
   return newest(db, "(output_path IS NOT NULL OR json_extract(plan_json, '$.mode') = 'original')", videoId, batchId);
+}
+
+/** What this batch hands over for the video: the edited clip when there is one, else the original file. */
+export function finalClipPath(db: Db, video: { readonly id: string; readonly storedPath: string }, batchId: string): string {
+  return finalEdit(db, video.id, batchId)?.outputPath ?? video.storedPath;
+}
+
+/** One edit of this video; null when there is none, or when it belongs to another video. */
+export function getEdit(db: Db, videoId: string, editId: string): StoredEdit | null {
+  const raw = db.prepare(`${SELECT} AND id = ?`).get(videoId, editId);
+  return raw === undefined ? null : toEdit(raw);
+}
+
+/** An edit as the API sends it: no file path. */
+export function toVideoEdit(edit: StoredEdit): VideoEdit {
+  const { plan, result, review } = edit;
+  return VideoEditSchema.parse({
+    attempt: edit.attempt,
+    mode: plan.mode,
+    state: edit.state,
+    outcome: review?.outcome ?? null,
+    id: edit.id,
+    batchId: edit.batchId,
+    error: edit.error,
+    sourceDurationMs: plan.sourceDurationMs,
+    durationMs: result?.durationMs ?? null,
+    width: result?.width ?? null,
+    height: result?.height ?? null,
+    sizeBytes: result?.sizeBytes ?? null,
+    cutCount: plan.cutCount,
+    cutMs: plan.cutMs,
+    captionsBurned: result?.captionsBurned ?? false,
+    notes: result?.notes ?? [],
+    review,
+    hasClip: edit.outputPath !== null,
+    createdAt: edit.createdAt,
+  });
+}
+
+const SummaryRowSchema = z.object({
+  video_id: z.string(),
+  attempt: z.number().int(),
+  status: EditStateSchema,
+  plan_json: json(EditPlanSchema),
+  review_json: json(EditReviewSchema).nullable(),
+});
+
+/** Each edited video's newest edit, from any batch, read in one query. */
+export function editSummaries(db: Db): Map<string, VideoEditSummary> {
+  const rows = db
+    .prepare(
+      `SELECT video_id, attempt, status, plan_json, review_json FROM edits AS e
+       WHERE plan_json IS NOT NULL AND attempt = (SELECT max(attempt) FROM edits WHERE video_id = e.video_id AND plan_json IS NOT NULL)`,
+    )
+    .all();
+  return new Map(
+    rows.map((raw) => {
+      const r = SummaryRowSchema.parse(raw);
+      return [r.video_id, VideoEditSummarySchema.parse({ attempt: r.attempt, mode: r.plan_json.mode, state: r.status, outcome: r.review_json?.outcome ?? null })] as const;
+    }),
+  );
 }
 
 /** Newest first, from every batch, at most `limit` (1..100). */

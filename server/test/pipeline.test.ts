@@ -95,7 +95,7 @@ describe("pipeline", () => {
 
     const payload = h.pipeline.handoff(batch.id);
     expect(payload.posts.map((p) => p.scheduleAtLocal)).toEqual(["2026-12-21 12:00", "2026-12-21 12:10"]);
-    expect(payload.promptText).toContain(video?.storedPath ?? "missing");
+    expect(payload.promptText).toContain(path.join(h.dataDir, "edited", `${id}-1.mp4`));
     expect(h.pipeline.markHanded(batch.id)).toBe(2);
     expect(() => h.pipeline.handoff(batch.id)).toThrow(/Nothing is left/);
     expect(h.db.prepare("SELECT count(*) AS n FROM cli_calls").get()?.["n"]).toBe(3);

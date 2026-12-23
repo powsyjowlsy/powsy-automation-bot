@@ -12,7 +12,7 @@ import {
 } from "@powsy/shared";
 import { appendLog } from "../db/botLog.js";
 import { buildHandoff, type HandoffItem } from "../bots/posting.js";
-import { auditBatch } from "../bots/manager.js";
+import { auditBatch, type AuditEdit } from "../bots/manager.js";
 import { allocateSlots } from "../bots/scheduler.js";
 import {
   CaptionDraftSchema,
@@ -25,6 +25,7 @@ import {
 import { EngineSetupError, callEngine, chooseEngine } from "../engines/engineCalls.js";
 import { watermarkProblem } from "../editing/watermark.js";
 import { extractAudio } from "../media/ffmpeg.js";
+import { finalClipPath, finalEdit } from "../media/edits.js";
 import { mediaDirs } from "../media/paths.js";
 import { MediaError, probeFile } from "../media/probe.js";
 import {
@@ -43,6 +44,7 @@ import { runEditor } from "./editorStage.js";
 import { occupiedSlots, postsForVideos, upsertPlannedPost, markHanded } from "./posts.js";
 import { enqueueJob, jobsForBatch, videosWithActiveJobs, type Job } from "./queue.js";
 import { runReview } from "./reviewStage.js";
+import { captionNotes } from "./speechLines.js";
 import { toolPath, type PipelineDeps, type StageLog } from "./stage.js";
 import { Understanding } from "./understanding.js";
 
@@ -352,7 +354,15 @@ export class Pipeline {
     this.log("manager", "info", "started", "Checking the batch.");
     const videos = batch.videoIds.map((id) => getVideo(db, id)).filter((v): v is StoredVideo => v !== null);
     const missing = new Set<string>();
-    for (const v of videos) if (!(await this.deps.fileExists(v.storedPath))) missing.add(v.id);
+    const edits: AuditEdit[] = [];
+    for (const v of videos) {
+      const edit = finalEdit(db, v.id, batch.id);
+      if (!(await this.deps.fileExists(finalClipPath(db, v, batch.id)))) missing.add(v.id);
+      if (edit === null) continue;
+      const { result } = edit;
+      const uncaptioned = result !== null && result.captionsWanted && !result.captionsBurned;
+      edits.push({ videoId: v.id, review: edit.review, captionsMissing: uncaptioned ? captionNotes(result).join(" ") : null });
+    }
     const fresh = this.mustGetBatch(batch.id);
     const report = auditBatch({
       batchId: batch.id,
@@ -365,6 +375,8 @@ export class Pipeline {
       videos,
       captions: videos.flatMap((v) => captionsFor(db, v.id)),
       posts: postsForVideos(db, videos.map((v) => v.id)),
+      edits,
+      rvsStrictness: params.rvs.strictness,
       missingFiles: missing,
       cliCallsUsed: fresh.cliCallsUsed,
       cliCallsBudget: fresh.cliCallsBudget,
@@ -402,7 +414,7 @@ export class Pipeline {
       const caption = captionsFor(db, p.videoId).find((c) => c.platform === p.platform);
       if (video === null || caption === undefined) return [];
       postIds.push(p.id);
-      return [{ platform: p.platform, filePath: video.storedPath, caption: caption.caption, hashtags: caption.hashtags, scheduledAtUtc: p.scheduledAtUtc, visibility: p.visibility ?? params.posting.defaultVisibility }];
+      return [{ platform: p.platform, filePath: finalClipPath(db, video, batch.id), caption: caption.caption, hashtags: caption.hashtags, scheduledAtUtc: p.scheduledAtUtc, visibility: p.visibility ?? params.posting.defaultVisibility }];
     });
     return { postIds, items, params, batch };
   }

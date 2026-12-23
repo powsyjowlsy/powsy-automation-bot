@@ -2,9 +2,11 @@ import {
   ManagerAuditReportSchema,
   type AffiliateConfig,
   type AuditFinding,
+  type EditReview,
   type ManagerAuditReport,
   type ManagerParams,
   type Platform,
+  type RvsParams,
   type SchedulerParams,
   type SeoParams,
   type VideoStatus,
@@ -36,6 +38,14 @@ export interface AuditPost {
   readonly scheduledAtUtc: Date | null;
 }
 
+/** What the batch's finished edit of one video says. */
+export interface AuditEdit {
+  readonly videoId: string;
+  readonly review: Pick<EditReview, "outcome" | "problems"> | null;
+  /** Null when no captions are missing. Otherwise why they are, or "" when nothing says why. */
+  readonly captionsMissing: string | null;
+}
+
 export interface AuditInput {
   readonly batchId: string;
   readonly now: Date;
@@ -48,7 +58,10 @@ export interface AuditInput {
   readonly videos: readonly AuditVideo[];
   readonly captions: readonly AuditCaption[];
   readonly posts: readonly AuditPost[];
-  /** Ids of videos whose file is no longer on disk. */
+  readonly edits: readonly AuditEdit[];
+  /** "When a review fails": "blocking" stops the posting, "advisory" only warns. */
+  readonly rvsStrictness: RvsParams["strictness"];
+  /** Ids of videos whose clip to post is no longer on disk. */
   readonly missingFiles: ReadonlySet<string>;
   readonly cliCallsUsed: number;
   readonly cliCallsBudget: number;
@@ -89,7 +102,21 @@ export function auditBatch(input: AuditInput): ManagerAuditReport {
 
   if (manager.checks.checkFilesExist) {
     for (const v of videos) {
-      if (input.missingFiles.has(v.id)) add("blocking", "checkFilesExist", `The file for ${v.originalName} is missing from the staging folder.`, v.id);
+      if (input.missingFiles.has(v.id)) add("blocking", "checkFilesExist", `The clip for ${v.originalName} is missing on this computer.`, v.id);
+    }
+  }
+
+  const reviewSeverity = input.rvsStrictness === "blocking" ? "blocking" : "warning";
+  for (const v of videos) {
+    const edit = input.edits.find((e) => e.videoId === v.id);
+    if (edit === undefined) continue;
+    if (edit.review?.outcome === "failed") {
+      add(reviewSeverity, "checkEdits", `The review found a problem in ${v.originalName}: ${edit.review.problems.map((p) => p.message).join(" ")}`, v.id);
+    } else if (edit.review?.outcome === "unreviewed") {
+      add(reviewSeverity, "checkEdits", `${v.originalName} could not be reviewed. Watch it before posting.`, v.id);
+    }
+    if (edit.captionsMissing !== null) {
+      add("warning", "checkEdits", `${v.originalName} has no captions on the video. ${edit.captionsMissing}`.trim(), v.id);
     }
   }
 
