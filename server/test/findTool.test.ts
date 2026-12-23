@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { findTool, type FindToolDeps } from "../src/proc/findTool.js";
 import { ProcessStartError, type RunOptions, type RunResult } from "../src/proc/run.js";
 import { result } from "./harness.js";
-import { makeStandIn } from "./standIn.js";
+import { makeStandIn, removeStandInFolder } from "./standIn.js";
 
 const HOME = "C:\\Users\\Mary O'Neil";
 const LOCAL = `${HOME}\\AppData\\Local`;
@@ -149,7 +149,7 @@ describe("findTool on this machine", () => {
       const found = await findTool("powsy-stand-in", { env: { PATH: "" }, platform, homeDir, run: () => Promise.resolve(result({ exitCode: 1 })) });
       expect(found).toBe(file);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeStandInFolder(dir);
     }
   });
 });

@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -16,4 +16,9 @@ export function makeStandIn(dir: string, name: string): string {
   writeFileSync(file, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`);
   chmodSync(file, 0o755);
   return file;
+}
+
+/** Deletes a folder a stand-in ran from. Windows holds a program's file for a moment after it ended, so this tries again. */
+export function removeStandInFolder(dir: string): void {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

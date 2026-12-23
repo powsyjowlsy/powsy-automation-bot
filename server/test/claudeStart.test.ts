@@ -1,11 +1,11 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { claudeSignInDir } from "../src/config.js";
 import { createClaudeStarter } from "../src/engines/claudeStart.js";
 import { findExecutable, runProcess } from "../src/proc/run.js";
-import { makeStandIn } from "./standIn.js";
+import { makeStandIn, removeStandInFolder } from "./standIn.js";
 
 describe("createClaudeStarter", () => {
   let dir: string;
@@ -15,7 +15,7 @@ describe("createClaudeStarter", () => {
     folder = claudeSignInDir(path.join(dir, "Mary O'Neil's data"));
   });
   afterEach(() => {
-    rmSync(dir, { recursive: true, force: true });
+    removeStandInFolder(dir);
   });
 
   it("gives the path, clean variables and the app's own folder, and makes the folder", async () => {

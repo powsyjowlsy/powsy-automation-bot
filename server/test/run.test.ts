@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { childEnv, findExecutable, ProcessStartError, readEnv, runProcess } from "../src/proc/run.js";
-import { makeStandIn } from "./standIn.js";
+import { makeStandIn, removeStandInFolder } from "./standIn.js";
 
 const node = process.execPath;
 
@@ -142,7 +142,7 @@ describe("starting Claude", () => {
     dir = mkdtempSync(path.join(os.tmpdir(), "powsy-run-"));
   });
   afterEach(() => {
-    rmSync(dir, { recursive: true, force: true });
+    removeStandInFolder(dir);
   });
 
   const PRINT_FOLDER = ["-e", "process.stdout.write(String(process.env.CLAUDE_CONFIG_DIR))"];
