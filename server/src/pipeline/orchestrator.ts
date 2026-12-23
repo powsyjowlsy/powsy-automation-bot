@@ -2,21 +2,15 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import {
   BOT_REGISTRY,
-  MediaUnderstandingSchema,
   PLATFORMS,
   type Batch,
   type BatchStage,
   type BotParamsMap,
   type ClaudeHandoffPayload,
-  type EngineReport,
-  type LogLevel,
-  type LogSource,
-  type MediaUnderstanding,
   type Platform,
   type PostingParams,
-  type Transcript,
 } from "@powsy/shared";
-import { appendLog, type StoredKind } from "../db/botLog.js";
+import { appendLog } from "../db/botLog.js";
 import { buildHandoff, type HandoffItem } from "../bots/posting.js";
 import { auditBatch } from "../bots/manager.js";
 import { allocateSlots } from "../bots/scheduler.js";
@@ -28,42 +22,36 @@ import {
   finalizeCaptions,
   type CaptionDraft,
 } from "../bots/seo.js";
-import { CANNOT_HEAR, UNDERSTAND_JSON_SCHEMA, claudeFramesPrompt, geminiUnderstandPrompt } from "../bots/understand.js";
-import type { EngineMonitor } from "../engines/detect.js";
-import { EngineFailedError, EngineSetupError, callEngine, chooseEngine, type CallContext, type EngineCallDeps } from "../engines/engineCalls.js";
-import { extractAudio, extractFrames } from "../media/ffmpeg.js";
+import { EngineSetupError, callEngine, chooseEngine } from "../engines/engineCalls.js";
+import { watermarkProblem } from "../editing/watermark.js";
+import { extractAudio } from "../media/ffmpeg.js";
 import { mediaDirs } from "../media/paths.js";
-import { createEdit, finalEdit, setEditReview } from "../media/edits.js";
+import { finalEdit, setEditReview } from "../media/edits.js";
 import { MediaError, probeFile } from "../media/probe.js";
 import {
   captionsFor,
-  getTranscript,
   getVideo,
   listVideos,
   saveCaption,
-  saveTranscript,
   setVideoAudio,
   setVideoStatus,
   type StoredVideo,
 } from "../media/videos.js";
 import { loadAppSettings } from "../settings/appSettings.js";
-import { loadAllBotParams } from "../settings/botSettings.js";
+import { loadAllBotParams, loadBotSettings } from "../settings/botSettings.js";
 import { batchVideoIds, createBatch, getBatch, setBatchAudit, setBatchProgress } from "./batches.js";
+import { runEditor } from "./editorStage.js";
 import { occupiedSlots, postsForVideos, upsertPlannedPost, markHanded } from "./posts.js";
 import { enqueueJob, jobsForBatch, videosWithActiveJobs, type Job } from "./queue.js";
+import { toolPath, type PipelineDeps, type StageLog } from "./stage.js";
+import { Understanding } from "./understanding.js";
 
 /*
  * Runs a batch through the stages loader -> editor -> rvs -> seo -> scheduler ->
  * manager. Each stage is a set of jobs; when the last one ends the next stage is
  * queued (run-all) or the batch waits for Continue (step-by-step). For now the
- * editor and rvs jobs keep every clip as it is.
+ * rvs job passes every clip.
  */
-
-export interface PipelineDeps extends EngineCallDeps {
-  readonly dataDir: string;
-  readonly fileExists: (file: string) => Promise<boolean>;
-  readonly engines: EngineMonitor;
-}
 
 /** A problem the API reports to the user as-is. */
 export class PipelineRequestError extends Error {
@@ -87,57 +75,36 @@ const NEXT_STAGE: Readonly<Record<BatchStage, BatchStage>> = {
 };
 
 const PER_VIDEO: ReadonlySet<BatchStage> = new Set(["loader", "editor", "rvs", "seo"]);
-const FRAME_COUNT = 6;
 
 export function enabledPlatforms(posting: PostingParams): Platform[] {
   return PLATFORMS.filter((p) => posting.platforms[p].enabled);
 }
 
 export class Pipeline {
-  /**
-   * The engine report on which a real Gemini call failed to start (not signed in, agy
-   * missing, paid credits not confirmed off). Gemini is skipped while that report is the
-   * latest; the next engine check makes a new report, so fixing it and pressing Check
-   * again turns Gemini back on.
-   */
-  private geminiDownOn: EngineReport | null = null;
+  private readonly understanding: Understanding;
 
-  constructor(private readonly deps: PipelineDeps) {}
-
-  /** The report as the pipeline should use it: Gemini off if it already failed to start on this one. */
-  private usable(report: EngineReport): EngineReport {
-    if (this.geminiDownOn !== report) return report;
-    return { ...report, engines: { ...report.engines, "antigravity-cli": false }, transcription: false };
+  constructor(private readonly deps: PipelineDeps) {
+    this.understanding = new Understanding(deps, this.log);
   }
 
-  private markGeminiDown(report: EngineReport, err: EngineSetupError, videoId: string): void {
-    this.geminiDownOn = report;
-    this.log(
-      "seo",
-      "warn",
-      "warning",
-      `Gemini couldn't start: ${err.message} Claude does this work until it's fixed. Fix it on the AI Engines card, then press Check again.`,
-      videoId,
-    );
-  }
-
-  /** `kind` null writes a note: a line that changes no bot's state. */
-  private log(bot: LogSource, level: LogLevel, kind: StoredKind | null, message: string, videoId: string | null = null): void {
+  private readonly log: StageLog = (bot, level, kind, message, videoId = null) => {
     appendLog(this.deps.db, { bot, level, kind, message, videoId }, this.deps.now());
-  }
-
-  private async engineReport(): Promise<EngineReport> {
-    return this.deps.engines.latest() ?? (await this.deps.engines.run({ deep: false }));
-  }
+  };
 
   /* ---------- Batches ---------- */
 
   async startBatch(requested: readonly string[] | undefined): Promise<Batch> {
     const { db } = this.deps;
-    const report = await this.engineReport();
+    const report = await this.understanding.engineReport();
     const keys = report.checks.find((c) => c.id === "api-keys-env");
     if (keys?.status === "fail") throw new PipelineRequestError(409, `${keys.detail} ${keys.fix ?? ""}`.trim());
     if (!report.ready) throw new PipelineRequestError(409, "The engine check found problems. Fix them on the AI Engines card, then run again.");
+
+    // Before the videos are looked at: from there on nothing may wait, or two starts at
+    // once could both take the same video.
+    const editor = loadBotSettings(db, "editor").params;
+    const watermark = editor.enabled && editor.watermarkPath !== null ? await watermarkProblem(editor.watermarkPath) : null;
+    if (watermark !== null) throw new PipelineRequestError(409, watermark);
 
     const busy = videosWithActiveJobs(db);
     let videoIds: string[];
@@ -249,8 +216,7 @@ export class Pipeline {
       case "loader":
         return this.runLoader(this.mustGetVideo(job.videoId), params, signal);
       case "editor":
-        this.runEditor(this.mustGetVideo(job.videoId), batch, params);
-        return;
+        return runEditor({ deps: this.deps, log: this.log, understanding: this.understanding }, this.mustGetVideo(job.videoId), batch, params, signal);
       case "rvs":
         this.runReview(this.mustGetVideo(job.videoId), batch);
         return;
@@ -272,18 +238,12 @@ export class Pipeline {
     return v;
   }
 
-  private async exe(name: string): Promise<string> {
-    const found = await this.deps.findExecutable(name);
-    if (found === null) throw new MediaError(`${name} is not installed. See the AI Engines card.`);
-    return found;
-  }
-
   private async runLoader(video: StoredVideo, params: BotParamsMap, signal: AbortSignal): Promise<void> {
     const { db } = this.deps;
     this.log("loader", "info", "started", `Checking ${video.originalName}.`, video.id);
     setVideoStatus(db, video.id, "processing", this.deps.now());
     if (!(await this.deps.fileExists(video.storedPath))) throw new MediaError(`The file for ${video.originalName} is missing.`);
-    const info = await probeFile(this.deps.run, await this.exe("ffprobe"), video.storedPath, signal);
+    const info = await probeFile(this.deps.run, await toolPath(this.deps, "ffprobe"), video.storedPath, signal);
 
     if (params.loader.autoExtractAudio) {
       if (!info.hasAudio) {
@@ -292,42 +252,12 @@ export class Pipeline {
         const dirs = mediaDirs(this.deps.dataDir, params.loader.stagingDir);
         await mkdir(dirs.audio, { recursive: true });
         const out = path.join(dirs.audio, `${video.id}.wav`);
-        await extractAudio(this.deps.run, await this.exe("ffmpeg"), video.storedPath, out, info.durationMs, signal);
+        await extractAudio(this.deps.run, await toolPath(this.deps, "ffmpeg"), video.storedPath, out, info.durationMs, signal);
         setVideoAudio(db, video.id, out, this.deps.now());
         this.log("loader", "info", "progress", "Audio pulled out (16 kHz mono WAV).", video.id);
       }
     }
     this.log("loader", "info", "done", `${video.originalName} is ready for captions.`, video.id);
-  }
-
-  /** Keeps the clip as it is: an "original" edit that waits for review. */
-  private runEditor(video: StoredVideo, batch: Batch, params: BotParamsMap): void {
-    const { resolution, fps } = params.editor;
-    createEdit(
-      this.deps.db,
-      {
-        videoId: video.id,
-        batchId: batch.id,
-        state: "reviewing",
-        plan: {
-          version: 1,
-          mode: "original",
-          width: resolution.width,
-          height: resolution.height,
-          fps,
-          trim: "off",
-          startAtMs: 0,
-          captions: null,
-          keeps: [],
-          sourceDurationMs: video.durationMs,
-          cutCount: 0,
-          cutMs: 0,
-          reason: null,
-        },
-      },
-      this.deps.now(),
-    );
-    this.log("editor", "info", "done", "Editing is off, so the clip goes on unchanged.", video.id);
   }
 
   /** Passes the edit without a review. */
@@ -340,111 +270,23 @@ export class Pipeline {
     this.log("rvs", "info", "done", "Review is off, so the clip goes on.", video.id);
   }
 
-  private callContext(batch: Batch, video: StoredVideo, params: BotParamsMap, signal: AbortSignal): CallContext & { signal: AbortSignal } {
-    return {
-      batchId: batch.id,
-      bot: "seo",
-      videoId: video.id,
-      maxRetries: params.manager.maxRetriesPerBot,
-      onRetry: (m) => {
-        this.log("seo", "warn", "warning", m, video.id);
-      },
-      signal,
-    };
-  }
-
-  /** Learns what the video shows and says, once per video. Gemini if ready, else Claude on frames. */
-  private async understand(video: StoredVideo, batch: Batch, params: BotParamsMap, report: EngineReport, signal: AbortSignal): Promise<Transcript> {
-    const existing = getTranscript(this.deps.db, video.id);
-    if (existing !== null) return existing;
-    const ctx = this.callContext(batch, video, params, signal);
-    const seconds = (video.durationMs ?? 60_000) / 1000;
-    const save = (source: Transcript["source"], u: MediaUnderstanding): Transcript => {
-      saveTranscript(this.deps.db, video.id, source, u, this.deps.now());
-      const t = getTranscript(this.deps.db, video.id);
-      if (t === null) throw new Error("The transcript was not saved.");
-      return t;
-    };
-
-    if (this.usable(report).transcription) {
-      this.log("seo", "info", "progress", "Gemini is watching and listening to the video.", video.id);
-      const tries: { file: string; kind: "video" | "audio" }[] = [{ file: video.storedPath, kind: "video" }];
-      if (video.audioPath !== null) tries.push({ file: video.audioPath, kind: "audio" });
-      for (const t of tries) {
-        let u: MediaUnderstanding;
-        try {
-          u = await this.listen(ctx, t, seconds, signal);
-        } catch (err) {
-          // Quota, budget and stop requests still end the job; only a Gemini that can't
-          // start or keeps failing hands the video to Claude's frames.
-          if (err instanceof EngineSetupError) {
-            this.markGeminiDown(report, err, video.id);
-          } else if (err instanceof EngineFailedError) {
-            this.log("seo", "warn", "warning", `Gemini failed on this video (${err.message}). Claude will look at still frames instead, so speech is missed.`, video.id);
-          } else {
-            throw err;
-          }
-          break;
-        }
-        if (u.transcript.trim() !== CANNOT_HEAR) {
-          this.log("seo", "info", "progress", u.transcript.length > 0 ? `Heard ${u.transcript.length} characters of speech (${u.language}).` : "No speech in this video.", video.id);
-          return save("antigravity-cli", u);
-        }
-        this.log("seo", "warn", "warning", `Gemini could not hear the ${t.kind} file.`, video.id);
-      }
-    } else {
-      this.log("seo", "warn", "warning", "Gemini isn't ready, so Claude will look at still frames. It can't hear speech; add a note to the video to help.", video.id);
-    }
-
-    const frameDir = path.join(mediaDirs(this.deps.dataDir, params.loader.stagingDir).work, video.id, "frames");
-    await mkdir(frameDir, { recursive: true });
-    const frames = await extractFrames(this.deps.run, await this.exe("ffmpeg"), video.storedPath, frameDir, video.durationMs, FRAME_COUNT, signal);
-    const u = await callEngine(this.deps, ctx, {
-      engine: "claude-cli",
-      prompt: claudeFramesPrompt(frames),
-      schema: MediaUnderstandingSchema,
-      jsonSchema: UNDERSTAND_JSON_SCHEMA,
-      timeoutMs: 180_000,
-      modelHint: null,
-      cwd: frameDir,
-      allowRead: true,
-      signal,
-    });
-    return save("claude-frames", { ...u, transcript: "", language: "none" });
-  }
-
-  /** One Gemini pass over a video or WAV file, run from the file's own folder. */
-  private listen(ctx: CallContext, t: { file: string; kind: "video" | "audio" }, seconds: number, signal: AbortSignal): Promise<MediaUnderstanding> {
-    return callEngine(this.deps, ctx, {
-      engine: "antigravity-cli",
-      prompt: geminiUnderstandPrompt(path.basename(t.file), t.kind),
-      schema: MediaUnderstandingSchema,
-      jsonSchema: UNDERSTAND_JSON_SCHEMA,
-      // Measured on 2026-12-21: 14 s took agy 120 s, 58 s took 157 s. Generous on purpose.
-      timeoutMs: Math.min(15 * 60_000, 180_000 + 6000 * seconds),
-      modelHint: null,
-      cwd: path.dirname(t.file),
-      signal,
-    });
-  }
-
   private async runSeo(video: StoredVideo, batch: Batch, params: BotParamsMap, signal: AbortSignal): Promise<void> {
     const { db } = this.deps;
     this.log("seo", "info", "started", `Writing captions for ${video.originalName}.`, video.id);
-    const report = await this.engineReport();
-    const transcript = await this.understand(video, batch, params, report, signal);
+    const report = await this.understanding.engineReport();
+    const transcript = await this.understanding.understand("seo", video, batch, params, report, signal);
 
     const platforms = enabledPlatforms(params.posting);
     const affiliate = batch.affiliateMode ? params.seo.affiliate : null;
     // usable() again: understanding may just have found that Gemini can't start.
-    const choice = chooseEngine(params.seo.assignedEngine, this.usable(report));
+    const choice = chooseEngine(params.seo.assignedEngine, this.understanding.usable(report));
     if (choice.fallbackReason !== null) this.log("seo", "warn", "warning", choice.fallbackReason, video.id);
     let engine = choice.engine;
 
     const quietDir = path.join(mediaDirs(this.deps.dataDir, params.loader.stagingDir).work, "engine-cwd");
     await mkdir(quietDir, { recursive: true });
     const prompt = buildCaptionPrompt({ params: params.seo, platforms, transcript, note: video.note, affiliate });
-    const ctx = this.callContext(batch, video, params, signal);
+    const ctx = this.understanding.callContext("seo", batch, video, params);
     const askOnce = (text: string): Promise<CaptionDraft> =>
       callEngine(this.deps, ctx, {
         engine,
@@ -462,7 +304,7 @@ export class Pipeline {
         return await askOnce(text);
       } catch (err) {
         if (!(err instanceof EngineSetupError) || engine !== "antigravity-cli") throw err;
-        this.markGeminiDown(report, err, video.id);
+        this.understanding.markGeminiDown("seo", report, err, video.id);
         engine = "claude-cli";
         return askOnce(text);
       }

@@ -74,6 +74,8 @@ export interface Harness {
   report: EngineReport;
   agyConfig: string;
   probe: (file: string) => RunResult;
+  /** Answers an FFmpeg run instead of the default below; null leaves it to the default. */
+  ffmpeg: (call: Call) => RunResult | null;
   claude: (call: Call) => RunResult;
   agy: (call: Call) => RunResult;
   readonly cleanup: () => void;
@@ -106,6 +108,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
     report: readyReport(true),
     agyConfig: JSON.stringify({ userSettings: { useAiCredits: false } }),
     probe: () => result({ stdout: PROBE_MP4 }),
+    ffmpeg: () => null,
     claude: () => claudeOk(captionsFor(["tiktok"])),
     agy: () => agyOk(UNDERSTOOD),
     cleanup: () => {
@@ -117,6 +120,8 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
       calls.push(call);
       if (command === "/bin/ffprobe") return Promise.resolve(h.probe(options.args[options.args.length - 1] ?? ""));
       if (command === "/bin/ffmpeg") {
+        const own = h.ffmpeg(call);
+        if (own !== null) return Promise.resolve(own);
         const out = options.args[options.args.length - 1];
         if (out === "-filters") return Promise.resolve(result({ stdout: FFMPEG_FILTERS }));
         // A run that only analyses ("-f null -") writes nothing; loudness runs read a report.

@@ -29,7 +29,7 @@ export interface FfmpegFeatures {
   readonly tonemap: boolean;
 }
 
-const NO_TEXT_NOTE = "Captions were left out: this FFmpeg can't draw text.";
+export const NO_TEXT_NOTE = "Captions were left out: this FFmpeg can't draw text.";
 const NOBODY_SPEAKS_NOTE = "Captions were left out: nobody speaks in this clip.";
 const DISK_FULL = "The disk is full, so the edited clip could not be saved.";
 const MAX_ERROR_CHARS = 300;

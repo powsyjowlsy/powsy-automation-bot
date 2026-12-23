@@ -98,15 +98,16 @@ describe("pipeline", () => {
     expect(h.pipeline.markHanded(batch.id)).toBe(2);
     expect(() => h.pipeline.handoff(batch.id)).toThrow(/Nothing is left/);
     expect(h.db.prepare("SELECT count(*) AS n FROM cli_calls").get()?.["n"]).toBe(2);
-    // Editing and review pass the clip through for now, each leaving a finished step in the log.
+    // The clip is edited; review passes it for now. Each leaves a finished step in the log.
     const own = eventsAfter(h.db, 0, 500).filter((e) => e.bot === "editor" || e.bot === "rvs");
     expect(own.map((e) => `${e.bot}:${e.kind}:${e.message}`)).toEqual([
       "editor:queued:Queued.",
-      "editor:done:Editing is off, so the clip goes on unchanged.",
+      "editor:started:Editing clip.mp4.",
+      "editor:done:Edited: 0:13, no cuts.",
       "rvs:queued:Queued.",
       "rvs:done:Review is off, so the clip goes on.",
     ]);
-    expect(editsForVideo(h.db, id, 20)).toMatchObject([{ batchId: batch.id, attempt: 1, state: "passed", outputPath: null, plan: { mode: "original", sourceDurationMs: 12_500 }, review: { outcome: "off" } }]);
+    expect(editsForVideo(h.db, id, 20)).toMatchObject([{ batchId: batch.id, attempt: 1, state: "passed", outputPath: path.join(h.dataDir, "edited", `${id}-1.mp4`), plan: { mode: "edit", sourceDurationMs: 12_500 }, review: { outcome: "off" } }]);
   });
 
   it("marks as handed only the posts Hand to Claude lists", async () => {

@@ -81,6 +81,12 @@ export function createEdit(db: Db, edit: { videoId: string; batchId: string; pla
   return toEdit(raw);
 }
 
+/** The number the video's next edit will get. */
+export function nextAttempt(db: Db, videoId: string): number {
+  const row = db.prepare("SELECT coalesce(max(attempt), 0) + 1 AS n FROM edits WHERE video_id = ?").get(videoId);
+  return z.object({ n: z.number().int() }).parse(row).n;
+}
+
 /** The clip is made and waits for its review. */
 export function setEditResult(db: Db, id: string, made: { outputPath: string; result: EditResult }, now: Date): void {
   db.prepare("UPDATE edits SET output_path = ?, result_json = ?, status = 'reviewing', error = NULL, updated_at = ? WHERE id = ?").run(
