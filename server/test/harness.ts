@@ -36,6 +36,9 @@ export const PROBE_MP4 = JSON.stringify({
   format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2", duration: "12.5" },
 });
 
+const FFMPEG_FILTERS = ["ass", "tonemap", "zscale"].map((name) => ` .. ${name}  V->V  A filter.`).join("\n");
+const LOUDNESS_REPORT = '{ "input_i": "-14.0" }';
+
 export function claudeOk(structured: unknown): RunResult {
   return result({
     stdout: JSON.stringify({
@@ -114,8 +117,11 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
       calls.push(call);
       if (command === "/bin/ffprobe") return Promise.resolve(h.probe(options.args[options.args.length - 1] ?? ""));
       if (command === "/bin/ffmpeg") {
-        // Write the output file, as FFmpeg would, so later steps find it.
         const out = options.args[options.args.length - 1];
+        if (out === "-filters") return Promise.resolve(result({ stdout: FFMPEG_FILTERS }));
+        // A run that only analyses ("-f null -") writes nothing; loudness runs read a report.
+        if (out === "-") return Promise.resolve(result({ stderr: LOUDNESS_REPORT }));
+        // Write the output file, as FFmpeg would, so later steps find it.
         if (out !== undefined) writeFileSync(out, "fake");
         return Promise.resolve(result());
       }
