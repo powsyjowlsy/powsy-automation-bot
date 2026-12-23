@@ -69,6 +69,8 @@
 }
 
 .modal-body {
+  /* Keeps hidden texts for screen readers inside the part that scrolls. */
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
