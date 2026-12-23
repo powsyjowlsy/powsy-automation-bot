@@ -147,12 +147,12 @@ export class Worker {
     if (err instanceof QuotaError) {
       const until = err.resetAt ?? new Date(at.getTime() + DEFAULT_QUOTA_WAIT_MS);
       parkJob(db, job.id, until, message, at);
-      const engine = err.engine === "claude-cli" ? "Claude Pro" : "Google AI Pro";
+      const engine = err.engine === "claude-cli" ? "your Claude plan" : "your Google AI plan";
       appendLog(db, {
         bot: job.bot,
         level: "warn",
         kind: "warning",
-        message: `${engine} usage limit reached. Waiting until ${pad(until.getHours())}:${pad(until.getMinutes())} to try again.`,
+        message: `The usage limit of ${engine} is reached. Waiting until ${pad(until.getHours())}:${pad(until.getMinutes())} to try again.`,
         videoId: job.videoId,
       });
       return;

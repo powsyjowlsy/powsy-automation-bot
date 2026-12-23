@@ -170,7 +170,7 @@ describe("detectEngines", () => {
         agyLogin: result({ exitCode: 1 }),
       });
       const r = await detectEngines(d, quick);
-      expect(byId(r, "antigravity")?.fix).toContain("agy login");
+      expect(byId(r, "antigravity")?.fix).toContain("press Sign in to Antigravity");
     });
 
     it("turns Gemini on when a deep check's test prompt works", async () => {

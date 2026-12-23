@@ -4,6 +4,7 @@ import { App } from "../src/App";
 import { HowToUseModal } from "../src/components/HowToUseModal";
 import { SetupGuideModal } from "../src/components/SetupGuideModal";
 import { appStore } from "../src/store/useAppStore";
+import { makeReport } from "./connectionFixtures";
 
 class SilentEventSource {
   readonly readyState = 0;
@@ -18,7 +19,7 @@ const items = (): (string | null)[] => within(screen.getByRole("dialog")).getAll
 describe("help modals", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    appStore.setState({ openModal: { kind: "none" }, view: "office", log: [], batch: null });
+    appStore.setState({ openModal: { kind: "none" }, view: "office", log: [], batch: null, connections: null });
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
     vi.stubGlobal("EventSource", SilentEventSource);
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -43,21 +44,39 @@ describe("help modals", () => {
     expect(screen.getByText("A video usually takes 3 AI calls on your subscriptions, plus one for each re-edit. The Bot Manager stops a batch at its AI call budget (40 by default). Your original videos are never changed.")).toBeTruthy();
   });
 
-  it("Setup guide lists the steps, with commands as code", () => {
+  it("Setup guide starts with what is needed, then installing, then the sign-in buttons", () => {
     render(<SetupGuideModal onClosed={() => undefined} />);
-    expect(screen.getByText("Powsy uses your Claude Pro and Google AI Pro subscriptions through their own apps. It never uses paid API keys.")).toBeTruthy();
+    const paragraphs = [...screen.getByRole("dialog").querySelectorAll(".help-body p")].map((p) => p.textContent);
+    expect(paragraphs.slice(0, 2)).toEqual([
+      "You need a paid Claude plan. A Google AI plan is optional: with it, Gemini watches and hears your videos. You pay Anthropic and Google directly. Powsy is free, and its work uses up the quota of your plans.",
+      "Powsy is an independent app. Anthropic and Google did not make or approve it.",
+    ]);
+    expect(paragraphs).toContain("Never share your Powsy data folder. It holds your sign-in.");
     expect(items()).toEqual([
-      "Claude Code: install it, open a terminal, run claude and sign in with your Claude Pro account.",
-      "Antigravity CLI (optional, for Gemini): install it from antigravity.google, run agy login and sign in with your Google AI Pro account. Without it, Claude looks at still frames and can't hear speech.",
-      "Keep Antigravity's Use AI Credits setting off, so Gemini only uses your Google AI Pro quota. Powsy won't call Gemini while it is on.",
-      "FFmpeg: on Windows run winget install Gyan.FFmpeg; on a Mac run brew install ffmpeg. Then restart Powsy.",
+      "Claude Code: install it with the native installer from code.claude.com/docs/en/setup.",
+      "Antigravity CLI (optional, for Gemini): install it from antigravity.google. Without it, Claude looks at still frames and can't hear speech.",
+      "FFmpeg: on Windows run winget install Gyan.FFmpeg; on a Mac run brew install ffmpeg.",
+      "Open AI Engines and press Sign in to Claude Code. For Gemini, press Sign in to Antigravity. A window opens; finish signing in there.",
+      "For Gemini, turn off paid credits. Open a terminal (on Windows, press Start, type Terminal and press Enter). Type agy and press Enter. Type /config and press Enter, turn Use AI Credits off, then close the terminal. Powsy won't call Gemini while it is on.",
       "Don't set ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY. Powsy won't start a batch while one is set.",
       "Claude in Chrome: install the extension and sign in, for Hand to Claude.",
-      "Open AI Engines and press Check again. Test Gemini sends one short prompt to check Gemini works.",
+      "In AI Engines, press Check again. Test Gemini sends one short prompt to check Gemini works.",
     ]);
     const code = [...document.querySelectorAll("code")];
-    expect(code.map((c) => c.textContent)).toEqual(["claude", "agy login", "winget install Gyan.FFmpeg", "brew install ffmpeg", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+    expect(code.map((c) => c.textContent)).toEqual(["winget install Gyan.FFmpeg", "brew install ffmpeg", "agy", "/config", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"]);
     expect(code.every((c) => c.getAttribute("translate") === "no")).toBe(true);
+  });
+
+  it.each([
+    ["How to use", HowToUseModal],
+    ["Setup guide", SetupGuideModal],
+  ])("%s shows the app's version once the server has sent it", (_name, Help) => {
+    render(<Help onClosed={() => undefined} />);
+    expect(screen.queryByText(/Powsy version/)).toBeNull();
+    act(() => {
+      appStore.setState({ connections: makeReport() });
+    });
+    expect(screen.getByText("Powsy version 0.0.1")).toBeTruthy();
   });
 
   it.each([false, true])("Open AI Engines swaps the modals (reduced motion: %s)", (reduced) => {

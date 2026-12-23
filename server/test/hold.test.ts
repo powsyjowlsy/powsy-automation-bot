@@ -228,7 +228,9 @@ describe("a batch that loses the Claude sign-in", () => {
     const parked = { videoId: ids[0], state: "parked", runAfter: reset.toISOString(), attempts: 0 };
     expect(openJobs(batch.id)).toMatchObject([parked, { videoId: ids[1], state: "queued", attempts: 0 }]);
     // Waiting for a limit is no reason to tell the user about another account.
-    expect(messages("Claude Pro usage limit").join(" ")).not.toMatch(/account|sign/i);
+    const waits = messages("The usage limit of your Claude plan");
+    expect(waits.length).toBeGreaterThan(0);
+    expect(waits.join(" ")).not.toMatch(/account|sign/i);
 
     await restart();
     expect(openJobs(batch.id)[0]).toMatchObject(parked);

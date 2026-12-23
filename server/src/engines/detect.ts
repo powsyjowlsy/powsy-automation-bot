@@ -38,7 +38,7 @@ export interface DetectDeps {
 }
 
 export interface DetectOptions {
-  /** Send one short test prompt to Antigravity CLI. Uses a little Google AI Pro quota. */
+  /** Send one short test prompt to Antigravity CLI. Uses a little Google AI plan quota. */
   readonly deep: boolean;
   /** Result of the last test prompt, reused by quick runs while agy is still signed in. */
   readonly previousAntigravity?: EngineCheck | null;
@@ -155,7 +155,7 @@ interface ClaudeOutcome {
 
 async function claudeChecks(deps: DetectDeps): Promise<ClaudeOutcome> {
   const installedLabel = "Claude Code is installed";
-  const loginLabel = "Claude Code uses your Pro login";
+  const loginLabel = "Claude Code uses your Claude plan";
   let start: ClaudeStart | null;
   try {
     start = await deps.claudeStart();
@@ -184,7 +184,7 @@ async function claudeChecks(deps: DetectDeps): Promise<ClaudeOutcome> {
   }
 
   const installed = check("claude-installed", installedLabel, true, "ok", `Found at ${start.command}`);
-  const signInFix = "Open a terminal, run claude, and sign in with your Claude Pro account. Then check again.";
+  const signInFix = "In AI Engines, press Sign in to Claude Code.";
   const login = (account: ClaudeAccount, status: EngineCheck["status"], detail: string, fix: string | null = null): ClaudeOutcome => ({
     checks: [installed, check("claude-login", loginLabel, true, status, detail, fix)],
     account,
@@ -194,9 +194,9 @@ async function claudeChecks(deps: DetectDeps): Promise<ClaudeOutcome> {
   try {
     res = await deps.run(start.command, { args: ["auth", "status"], env: start.env, timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
   } catch {
-    return login({ state: "unknown", why: "not-started" }, "warn", "Could not run claude auth status.", signInFix);
+    return login({ state: "unknown", why: "not-started" }, "warn", "Could not check whether Claude Code is signed in.", "Press Check again. If this stays, install Claude Code again.");
   }
-  if (res.timedOut) return login({ state: "unknown", why: "timed-out" }, "warn", "claude auth status timed out.");
+  if (res.timedOut) return login({ state: "unknown", why: "timed-out" }, "warn", "Claude Code took too long to answer.", "Press Check again.");
 
   const answer = parseJson(AuthStatusSchema, res.stdout);
   if (answer === null) {
@@ -211,8 +211,8 @@ async function claudeChecks(deps: DetectDeps): Promise<ClaudeOutcome> {
   return login(
     account,
     "fail",
-    `Claude Code is signed in ${method === "other" ? "in a way this app doesn't know" : `with "${method}"`}, which is not your Pro subscription.`,
-    "Run claude auth logout in a terminal, then sign in again with your Claude Pro account.",
+    `Claude Code is signed in ${method === "other" ? "in a way this app doesn't know" : `with "${method}"`}, which is not your Claude plan.`,
+    "See the Claude card in AI Engines for what to change.",
   );
 }
 
@@ -232,7 +232,7 @@ interface AgyOutcome {
   readonly tested: boolean;
 }
 
-/** `agy login --status` exits 0 when signed in, 1 otherwise. It sends no prompt. Null: it did not say. */
+/** The login status command of agy exits 0 when signed in, 1 otherwise. It sends no prompt. Null: it did not say. */
 async function agySignedIn(deps: DetectDeps, exe: string): Promise<boolean | null> {
   try {
     const { exitCode } = await deps.run(exe, { args: ["login", "--status"], timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
@@ -244,7 +244,7 @@ async function agySignedIn(deps: DetectDeps, exe: string): Promise<boolean | nul
 
 async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<AgyOutcome> {
   const label = "Antigravity CLI (Gemini, experimental)";
-  const signInFix = "Run agy login in a terminal and sign in with your Google AI Pro account. Then press Test Gemini.";
+  const signInFix = "If Gemini is not signed in, press Sign in to Antigravity in AI Engines. Then press Test Gemini.";
   const result = (status: EngineCheck["status"], detail: string, fix: string | null = null): AgyOutcome => ({
     check: check("antigravity", label, false, status, detail, fix),
     signIn: "not-asked",
@@ -262,14 +262,14 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
       "not-installed",
       "warn",
       "agy was not found on this computer, so Gemini can't take work. Claude does all AI work.",
-      "Optional. Install Antigravity CLI from antigravity.google and sign in once.",
+      "Optional. Install Antigravity CLI from antigravity.google, then press Sign in to Antigravity in AI Engines.",
     );
   }
   if (!opts.deep) {
     // Asked even after a test prompt worked: the sign-in can be lost since then.
     const signedIn = await agySignedIn(deps, exe);
     if (signedIn === false) {
-      return untested("not-signed-in", "warn", "Antigravity CLI is installed but not signed in.", "Run agy login in a terminal and sign in with your Google AI Pro account.");
+      return untested("not-signed-in", "warn", "Antigravity CLI is installed but not signed in.", "In AI Engines, press Sign in to Antigravity.");
     }
     if (opts.previousAntigravity) return { check: opts.previousAntigravity, signIn: signedIn === true ? "signed-in" : "unknown", tested: true };
     if (signedIn === true) {
@@ -323,7 +323,7 @@ function agyCreditsCheck(installed: boolean, billing: AgyBilling): EngineCheck {
   if (!installed) return check("agy-credits", label, false, "warn", "Skipped because Antigravity CLI is not installed.");
   switch (billing.state) {
     case "off":
-      return check("agy-credits", label, false, "ok", "Use AI Credits is off, so Gemini only uses your Google AI Pro quota.");
+      return check("agy-credits", label, false, "ok", "Use AI Credits is off, so Gemini only uses your Google AI plan quota.");
     case "on":
     case "wrong-account":
       return check("agy-credits", label, false, "fail", `${billing.reason} Gemini stays off until this is changed.`, billing.fix);

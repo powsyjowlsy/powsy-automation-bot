@@ -44,7 +44,8 @@ export type AgyBilling =
 
 type Problem = Exclude<AgyBilling, { state: "off" }>;
 
-const CREDITS_FIX = "In a terminal run agy, type /config, and turn off Use AI Credits. Then press Check again.";
+const CREDITS_FIX =
+  "Open a terminal (on Windows, press Start, type Terminal and press Enter). Type agy and press Enter. Type /config and press Enter, and turn Use AI Credits off. Close the terminal, then press Check again.";
 const SETTINGS_FILE_FIX = "In a terminal run agy. It shows what is wrong with its settings file. Then press Check again.";
 
 const creditsOn: Problem = {

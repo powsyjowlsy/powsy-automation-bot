@@ -4,14 +4,20 @@ A local app that turns raw videos into edited, captioned and scheduled social po
 
 It runs on your own computer (Windows or macOS) and uses no paid API keys, only:
 
-- **Claude Code** signed in with your **Claude Pro** account (`claude -p`). The default AI engine.
-- **Antigravity CLI** signed in with your **Google AI Pro** account (`agy -p`). Gemini watches and listens to each video through it, so the SEO bot knows what is said (Taglish included) and what is on screen. Optional: without it, Claude looks at still frames instead and hears nothing. Gemini CLI no longer accepts Google AI Pro sign-ins, so it is not used.
+- **Claude Code** on your Claude plan (`claude -p`). The default AI engine.
+- **Antigravity CLI** on your Google AI plan (`agy -p`). Gemini watches and listens to each video through it, so the SEO bot knows what is said (Taglish included) and what is on screen. Optional: without it, Claude looks at still frames instead and hears nothing. Gemini CLI no longer accepts personal Google AI plans, so it is not used.
 - **FFmpeg**, for checking videos, pulling out audio and editing them. Drawing captions needs a build with the `ass` filter, and converting HDR clips one with `zscale` and `tonemap`; without them that step is skipped with a note.
 - **Claude in Chrome**, for uploading posts ("Hand to Claude").
 
 > Status: prototype. All the stages run: upload, Loader checks, editing, review, Gemini listening, SEO captions, Scheduler, Bot Manager audit and the Hand to Claude package, with a live Bot log. Uploading to the platforms is done by Claude in Chrome.
 
-No AI model runs on your computer. All AI work goes through your Claude Pro and Google AI Pro subscriptions.
+No AI model runs on your computer. All AI work goes through your Claude plan and your Google AI plan.
+
+## Before you start
+
+You need a paid Claude plan. A Google AI plan is optional: with it, Gemini watches and hears your videos. You pay Anthropic and Google directly. Powsy is free, and its work uses up the quota of your plans.
+
+Powsy is an independent app. Anthropic and Google did not make or approve it.
 
 ## Requirements
 
@@ -19,8 +25,8 @@ No AI model runs on your computer. All AI work goes through your Claude Pro and 
 | --- | --- |
 | Node.js 22.13 or newer (LTS). No C++ build tools needed | https://nodejs.org |
 | FFmpeg and ffprobe on your PATH | macOS: `brew install ffmpeg`. Windows: `winget install Gyan.FFmpeg` |
-| Claude Code, signed in with your Pro account | Use the native installer: https://code.claude.com/docs/en/setup. On Windows the app needs `claude.exe`; the npm `.cmd` shim is not supported |
-| Antigravity CLI (optional) | Install from https://antigravity.google/docs/cli/install, then sign in once with `agy login`. Once signed in, Gemini is used straight away: its first real call is the test, and if it fails Claude takes over until you fix it and press **Check again**. Keep **Use AI Credits** off in Antigravity's settings: the app won't call agy unless `~/.gemini/config/config.json` says it is off |
+| Claude Code | Use the native installer: https://code.claude.com/docs/en/setup. On Windows the app needs `claude.exe`; the npm `.cmd` shim is not supported |
+| Antigravity CLI (optional) | Install from https://antigravity.google/docs/cli/install. Once signed in, Gemini is used straight away: its first real call is the test, and if it fails Claude takes over until you fix it and press **Check again**. Keep **Use AI Credits** off in Antigravity's settings: the app won't call agy unless `~/.gemini/config/config.json` says it is off |
 | Claude in Chrome extension | Needed for posting |
 
 **Do not set `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`.** Any of them switches a CLI from your subscription to pay-per-use API billing. The app refuses to run bots while one is set, and never passes them to child processes.
@@ -33,7 +39,9 @@ npm run build
 npm start
 ```
 
-Then open http://127.0.0.1:4317. The AI Engines card shows anything that still needs fixing. **Check again** re-runs the checks without using any quota; **Test Gemini** sends Antigravity one short prompt, if you want to know it works before a batch.
+Then open http://127.0.0.1:4317, open **AI Engines** and press **Sign in to Claude Code** (and **Sign in to Antigravity** for Gemini). The tool's own sign-in opens in a window; Powsy never sees your password. It keeps its own Claude sign-in in the data folder, so your normal Claude Code sign-in is not changed. Gemini's sign-in is shared with the Antigravity app and its editor extensions. Never share your Powsy data folder. It holds your sign-in.
+
+The AI Engines card shows anything that still needs fixing. **Check again** re-runs the checks without using any quota; **Test Gemini** sends Antigravity one short prompt, if you want to know it works before a batch.
 
 Settings, via environment variables:
 

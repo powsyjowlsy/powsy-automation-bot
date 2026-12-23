@@ -6,7 +6,7 @@ import type { ChildEnv, RunOptions, RunResult } from "../proc/run.js";
  * One-shot calls to the two subscription CLIs. Both are asked for JSON that matches
  * a JSON Schema, and the answer is checked again with zod before anyone uses it.
  *
- * claude -p (Claude Pro). Kept lean so each call costs ~9k input tokens instead of
+ * claude -p (the user's Claude plan). Kept lean so each call costs ~9k input tokens instead of
  * loading the user's own hooks, MCP servers, skills and CLAUDE.md:
  *   --tools ""            no tools, unless the call must look at image files (Read)
  *   --strict-mcp-config   no MCP servers
@@ -14,7 +14,7 @@ import type { ChildEnv, RunOptions, RunResult } from "../proc/run.js";
  *   --setting-sources project, run from an empty app-owned folder: no user settings or hooks
  * Never --bare: it skips the subscription login.
  *
- * agy -p --no-server (Google AI Pro, experimental). --no-server stops agy attaching to
+ * agy -p --no-server (the user's Google AI plan, experimental). --no-server stops agy attaching to
  * the Antigravity app's shared server, which hangs. agy loads every installed plugin
  * on each call (about 32k tokens) and has no per-call switch to stop that.
  */
@@ -151,7 +151,7 @@ export function tidyMessage(text: string): string {
   return clean.length > 300 ? `${clean.slice(0, 297)}...` : clean;
 }
 
-/** Claude prints "usage limit reached|<unix seconds>" when the Pro quota runs out. */
+/** Claude prints "usage limit reached|<unix seconds>" when the plan's quota runs out. */
 export function parseResetAt(text: string, now: Date): Date | null {
   const m = /\|(\d{10})\b/.exec(text);
   if (m?.[1] === undefined) return null;
