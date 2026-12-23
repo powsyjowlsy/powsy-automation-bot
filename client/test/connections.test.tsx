@@ -189,6 +189,20 @@ describe("a refused action", () => {
     await press("Sign in to Claude Code");
     expect(within(claudeCard()).queryByRole("alert")).toBeNull();
   });
+
+  it("takes the words away once an account's state changes, because they are no longer true", async () => {
+    server.report = makeReport({ state: "not-signed-in" });
+    await show(<ConnectionCard engine="claude-cli" />);
+    server.answers.set("/api/connections/claude-cli/sign-in", [() => jsonAnswer(409, { error: "A Claude sign-in is open. Finish it or press Cancel first." })]);
+    server.report = makeReport({ state: "signing-in" });
+    await press("Sign in to Claude Code");
+    const reload = (): Promise<void> => act(() => appStore.getState().loadConnections());
+    await reload();
+    expect(within(claudeCard()).getByRole("alert").textContent).toContain("A Claude sign-in is open.");
+    server.report = makeReport();
+    await reload();
+    expect(within(claudeCard()).queryByRole("alert")).toBeNull();
+  });
 });
 
 describe("focus and announcements", () => {
@@ -310,11 +324,38 @@ describe("keeping up with the server", () => {
     expect(reads()).toBe(3);
   });
 
+  it("asks once when the person turns to this window, because another one may have changed something", async () => {
+    server.report = makeReport({ state: "not-signed-in" });
+    sync();
+    await flush();
+    server.report = makeReport({ state: "signing-in" });
+    fireEvent(window, new Event("focus"));
+    await flush();
+    expect(reads()).toBe(2);
+    expect(appStore.getState().connections?.connections[0]?.state).toBe("signing-in");
+    server.report = makeReport({ state: "not-signed-in" });
+    await flush(POLL_MS);
+    await flush(POLL_MS * 5);
+    expect(reads()).toBe(3);
+  });
+
+  it("does not ask twice when a tab comes back into sight and gets the focus", async () => {
+    hidden = true;
+    sync();
+    await flush();
+    hidden = false;
+    fireEvent(document, new Event("visibilitychange"));
+    fireEvent(window, new Event("focus"));
+    await flush();
+    expect(reads()).toBe(2);
+  });
+
   it("stops for good when it is stopped", async () => {
     server.report = makeReport({ state: "signing-in" });
     sync();
     await flush();
     stopSync?.();
+    fireEvent(window, new Event("focus"));
     await flush(POLL_MS * 5);
     expect(reads()).toBe(1);
   });
@@ -395,6 +436,18 @@ describe("the pause banner", () => {
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("Work goes on.");
     expect(document.activeElement).toBe(screen.getByRole("status").parentElement);
+  });
+
+  it("takes the reason why Resume was refused away once the account is back", async () => {
+    server.report = makeReport({ state: "not-signed-in" }, {}, held("claude-cli"));
+    await show(<HoldBanner />);
+    server.answers.set("/api/hold/release", [() => jsonAnswer(409, { error: "Claude is not signed in." })]);
+    await press("Resume");
+    expect(screen.getByRole("alert").textContent).toContain("Claude is not signed in.");
+    server.report = makeReport({}, {}, held("claude-cli"));
+    await act(() => appStore.getState().loadConnections());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Resume" })).not.toBeNull();
   });
 
   it.each([

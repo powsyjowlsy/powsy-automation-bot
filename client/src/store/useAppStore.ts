@@ -153,9 +153,16 @@ export function createAppStore(api: Api): StoreApi<AppState> {
       }
     }
 
+    /** Shows a new report. Why a button was refused is no longer true once an account's state changes. */
+    function showReport(connections: ConnectionsReport): void {
+      const before = get().connections;
+      const changed = connections.connections.some((c) => before?.connections.some((b) => b.engine === c.engine && b.state !== c.state) === true);
+      set({ connections, connectionsError: null, ...(changed ? { connectionErrors: {}, holdError: null } : {}) });
+    }
+
     function applyAnswer(connections: ConnectionsReport): void {
       answered += 1;
-      set({ connections, connectionsError: null });
+      showReport(connections);
     }
 
     async function refreshNow(): Promise<void> {
@@ -190,7 +197,7 @@ export function createAppStore(api: Api): StoreApi<AppState> {
         const before = answered;
         try {
           const connections = await api.fetchConnections();
-          if (answered === before) set({ connections, connectionsError: null });
+          if (answered === before) showReport(connections);
         } catch (err) {
           set({ connectionsError: messageOf(err) });
         }
@@ -216,9 +223,9 @@ export function createAppStore(api: Api): StoreApi<AppState> {
         try {
           applyAnswer(await api.changeConnection(engine, action));
         } catch (err) {
-          set((s) => ({ connectionErrors: { ...s.connectionErrors, [engine]: messageOf(err) } }));
-          // Refused often means another tab got there first: show what is true now.
+          // Refused often means another tab got there first: show what is true now, then why.
           await get().loadConnections();
+          set((s) => ({ connectionErrors: { ...s.connectionErrors, [engine]: messageOf(err) } }));
         } finally {
           set((s) => ({ connectionPending: { ...s.connectionPending, [engine]: undefined } }));
         }
@@ -231,8 +238,8 @@ export function createAppStore(api: Api): StoreApi<AppState> {
           set({ batchError: null });
           await get().refreshBatch();
         } catch (err) {
-          set({ holdError: messageOf(err) });
           await get().loadConnections();
+          set({ holdError: messageOf(err) });
         } finally {
           set({ holdPending: false });
         }

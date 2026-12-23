@@ -76,12 +76,14 @@ export function connectConnections(store: StoreApi<AppState>, page: Document = d
     schedule();
   });
 
-  const onVisibility = (): void => {
+  /** Another tab or window may have changed something while the person was not in this one. */
+  const onReturn = (): void => {
     clear();
-    // Another tab may have changed something while this one was out of sight.
-    if (page.visibilityState !== "hidden") void read();
+    if (page.visibilityState !== "hidden" && !reading) void read();
   };
-  page.addEventListener("visibilitychange", onVisibility);
+  page.addEventListener("visibilitychange", onReturn);
+  // Two windows side by side are both on screen, so only the focus says which one is used.
+  page.defaultView?.addEventListener("focus", onReturn);
 
   void read();
 
@@ -89,6 +91,7 @@ export function connectConnections(store: StoreApi<AppState>, page: Document = d
     stopped = true;
     clear();
     unsubscribe();
-    page.removeEventListener("visibilitychange", onVisibility);
+    page.removeEventListener("visibilitychange", onReturn);
+    page.defaultView?.removeEventListener("focus", onReturn);
   };
 }
