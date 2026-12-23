@@ -1,7 +1,7 @@
-import type { AppSettings, Batch, BotId, EngineReport, PipelineEvent } from "@powsy/shared";
+import type { AppSettings, Batch, BotId, ConnectionsReport, EngineId, EngineReport, PipelineEvent } from "@powsy/shared";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { ApiError, api as defaultApi, type Api, type BotSummary, type EngineCheckMode, type StoredVideo } from "../api";
+import { ApiError, api as defaultApi, type Api, type BotSummary, type ConnectionAction, type EngineCheckMode, type StoredVideo } from "../api";
 import { mergeEvents } from "../lib/logBuffer";
 import { checkExtension } from "../lib/uploadErrors";
 import { browserStorage, loadView, saveView, type ViewName } from "../lib/viewPref";
@@ -55,6 +55,21 @@ export interface AppState {
   readonly uploads: readonly UploadRow[];
   readonly openModal: OpenModal;
 
+  /** The two accounts and the pause, as the server last told them. */
+  readonly connections: ConnectionsReport | null;
+  readonly connectionsError: string | null;
+  readonly connectionsRefreshing: boolean;
+  /** The request that is under way for an account. */
+  readonly connectionPending: Partial<Record<EngineId, ConnectionAction>>;
+  /** Why the last request for an account was refused. */
+  readonly connectionErrors: Partial<Record<EngineId, string>>;
+  readonly holdPending: boolean;
+  readonly holdError: string | null;
+
+  readonly loadConnections: () => Promise<void>;
+  readonly refreshConnections: () => Promise<void>;
+  readonly changeConnection: (engine: EngineId, action: ConnectionAction) => Promise<void>;
+  readonly releaseHold: () => Promise<void>;
   readonly loadAll: () => Promise<void>;
   readonly checkEngines: (mode: EngineCheckMode) => Promise<void>;
   readonly setAffiliateMode: (on: boolean) => Promise<void>;
@@ -90,6 +105,12 @@ export function createAppStore(api: Api): StoreApi<AppState> {
   const files = new Map<string, File>();
   let uploadSeq = 0;
   let pumping = false;
+  /** Answers to button presses so far. A read sent before the latest one is out of date. */
+  let answered = 0;
+  let presses = 0;
+  let refreshing: Promise<void> | null = null;
+  let refreshAgain = false;
+  let pressesAtRefresh = 0;
 
   return createStore<AppState>()((set, get) => {
     function patchUpload(id: string, patch: Partial<UploadRow>): void {
@@ -130,7 +151,91 @@ export function createAppStore(api: Api): StoreApi<AppState> {
       }
     }
 
+    function applyAnswer(connections: ConnectionsReport): void {
+      answered += 1;
+      set({ connections, connectionsError: null });
+    }
+
+    async function refreshNow(): Promise<void> {
+      for (let again = true; again; again = takeRefreshAgain()) {
+        pressesAtRefresh = presses;
+        try {
+          applyAnswer(await api.refreshConnections());
+          // The refresh checked the engines too. Read the result without showing "Checking".
+          set({ engines: await api.fetchEngines("cached"), enginesError: null });
+        } catch (err) {
+          set({ connectionsError: messageOf(err) });
+        }
+      }
+    }
+
+    function takeRefreshAgain(): boolean {
+      const again = refreshAgain;
+      refreshAgain = false;
+      return again;
+    }
+
     return {
+      connections: null,
+      connectionsError: null,
+      connectionsRefreshing: false,
+      connectionPending: {},
+      connectionErrors: {},
+      holdPending: false,
+      holdError: null,
+
+      loadConnections: async () => {
+        const before = answered;
+        try {
+          const connections = await api.fetchConnections();
+          if (answered === before) set({ connections, connectionsError: null });
+        } catch (err) {
+          set({ connectionsError: messageOf(err) });
+        }
+      },
+
+      refreshConnections: () => {
+        if (refreshing !== null) {
+          // A button was pressed since the running refresh began, so its answer may be too old.
+          if (presses !== pressesAtRefresh) refreshAgain = true;
+          return refreshing;
+        }
+        set({ connectionsRefreshing: true });
+        refreshing = refreshNow().finally(() => {
+          refreshing = null;
+          set({ connectionsRefreshing: false });
+        });
+        return refreshing;
+      },
+
+      changeConnection: async (engine, action) => {
+        presses += 1;
+        set((s) => ({ connectionPending: { ...s.connectionPending, [engine]: action }, connectionErrors: { ...s.connectionErrors, [engine]: undefined } }));
+        try {
+          applyAnswer(await api.changeConnection(engine, action));
+        } catch (err) {
+          set((s) => ({ connectionErrors: { ...s.connectionErrors, [engine]: messageOf(err) } }));
+          // Refused often means another tab got there first: show what is true now.
+          await get().loadConnections();
+        } finally {
+          set((s) => ({ connectionPending: { ...s.connectionPending, [engine]: undefined } }));
+        }
+      },
+
+      releaseHold: async () => {
+        set({ holdPending: true, holdError: null });
+        try {
+          applyAnswer(await api.releaseHold());
+          set({ batchError: null });
+          await get().refreshBatch();
+        } catch (err) {
+          set({ holdError: messageOf(err) });
+          await get().loadConnections();
+        } finally {
+          set({ holdPending: false });
+        }
+      },
+
       engines: null,
       enginesError: null,
       enginesBusy: null,
@@ -241,6 +346,8 @@ export function createAppStore(api: Api): StoreApi<AppState> {
           await get().refreshVideos();
         } catch (err) {
           set({ batchError: messageOf(err) });
+          // A refused start can mean that work was paused.
+          await get().loadConnections();
         } finally {
           set({ batchBusy: false });
         }

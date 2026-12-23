@@ -1,8 +1,9 @@
 import { ENGINE_IDS, ENGINE_LABELS, type EngineCheck, type EngineReport } from "@powsy/shared";
-import type { ReactElement } from "react";
+import { useEffect, type ReactElement } from "react";
 import { CheckIcon, FailIcon, RefreshIcon, WarnIcon } from "../icons";
 import { formatManila } from "../lib/format";
 import { useAppStore } from "../store/useAppStore";
+import { ConnectionCard } from "./ConnectionCard";
 import { Modal } from "./Modal";
 
 const STATUS_TEXT: Record<EngineCheck["status"], string> = { ok: "OK", warn: "Warning", fail: "Needs fixing" };
@@ -58,10 +59,27 @@ export function EnginesModal({ onClosed }: { readonly onClosed: () => void }): R
   const error = useAppStore((s) => s.enginesError);
   const busy = useAppStore((s) => s.enginesBusy);
   const checkEngines = useAppStore((s) => s.checkEngines);
+  const refreshConnections = useAppStore((s) => s.refreshConnections);
+  const connectionsError = useAppStore((s) => s.connectionsError);
+  const loadConnections = useAppStore((s) => s.loadConnections);
+
+  // A lost or changed account only shows after the tools are asked again.
+  useEffect(() => {
+    void refreshConnections();
+  }, [refreshConnections]);
 
   return (
     <Modal title="AI Engines" onClosed={onClosed}>
       <div className="modal-body">
+        {connectionsError !== null && (
+          <p className="inline-error" role="alert">
+            <FailIcon className="icon" />
+            <span>{connectionsError}</span>
+          </p>
+        )}
+        {ENGINE_IDS.map((id) => (
+          <ConnectionCard key={id} engine={id} />
+        ))}
         {error !== null && (
           <p className="inline-error" role="alert">
             <FailIcon className="icon" />
@@ -91,7 +109,7 @@ export function EnginesModal({ onClosed }: { readonly onClosed: () => void }): R
             type="button"
             className="button button-secondary"
             onClick={() => {
-              void checkEngines("deep");
+              void checkEngines("deep").then(loadConnections);
             }}
             disabled={busy !== null}
             aria-busy={busy === "deep"}
@@ -100,14 +118,14 @@ export function EnginesModal({ onClosed }: { readonly onClosed: () => void }): R
             {busy === "deep" ? "Testing Gemini..." : "Test Gemini"}
           </button>
           <span id="test-gemini-note" className="muted small">
-            Test Gemini uses one agy call on your Google AI Pro plan.
+            Test Gemini uses one agy call on your Google AI plan.
           </span>
         </div>
         <button
           type="button"
           className="button"
           onClick={() => {
-            void checkEngines("refresh");
+            void checkEngines("refresh").then(refreshConnections);
           }}
           disabled={busy !== null}
           aria-busy={busy === "refresh"}

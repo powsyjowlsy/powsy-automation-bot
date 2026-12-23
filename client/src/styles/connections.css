@@ -1,0 +1,125 @@
+.connection {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.connection-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+}
+
+.connection-head h3 {
+  margin: 0;
+  font-size: var(--text-body);
+}
+
+.connection-state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  font-weight: 600;
+}
+
+.connection-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A link on its own line is a 44px target. */
+.connection-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.connection-warning {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--warn-bg);
+}
+
+.connection-warning .connection-text,
+.hold-text {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+
+.connection-warning .icon,
+.hold-text .icon {
+  margin-top: 4px;
+}
+
+.quota-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.quota-list li {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.quota-list p {
+  margin: 0;
+}
+
+.quota-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
+}
+
+.quota-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.quota-left {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Always on the page for announcements and focus; takes no room until work is paused. */
+.hold-slot {
+  position: absolute;
+}
+
+.hold-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+}
+
+.hold-text {
+  flex: 1 1 16rem;
+  min-width: 0;
+  margin: 0;
+  font-weight: 600;
+}
+
+.hold-banner .inline-error {
+  flex-basis: 100%;
+}
