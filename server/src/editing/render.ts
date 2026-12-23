@@ -4,7 +4,7 @@ import type { EditorParams, EditPlan, EditResult, EditTrim } from "@powsy/shared
 import { MediaError, probeFile, type ProbeInfo, type Runner } from "../media/probe.js";
 import { buildAss, cleanLines, mapLines, snapLines, type CaptionLine, type SpeechLine } from "./captions.js";
 import { editLengthMs, frameCount, parseSilences, planCuts, type Silence } from "./cuts.js";
-import { audioGraph, detectArgs, HDR_NOTE, isHdr, measureArgs, renderArgs, videoGraph, type CutGraphInput } from "./graph.js";
+import { audioGraph, detectArgs, HDR_NOTE, isHdr, lengthArgs, measureArgs, renderArgs, videoGraph, type CutGraphInput } from "./graph.js";
 import { clampGain, correctGain, gainChain, isAlmostSilent, loudnessNote, measureFilter, parseLoudness, SILENT_NOTE, type LoudnessTry } from "./loudness.js";
 import { watermarkProblem } from "./watermark.js";
 
@@ -30,13 +30,17 @@ export interface FfmpegFeatures {
 }
 
 export const NO_TEXT_NOTE = "Captions were left out: this FFmpeg can't draw text.";
+export const NO_TIMING_NOTE = "Captions were left out: Gemini couldn't time the speech.";
 const NOBODY_SPEAKS_NOTE = "Captions were left out: nobody speaks in this clip.";
 const DISK_FULL = "The disk is full, so the edited clip could not be saved.";
 const MAX_ERROR_CHARS = 300;
 const LENGTH_TOLERANCE_MS = 250;
+/** A smaller difference between picture and sound is not worth a word. */
+const UNEVEN_TRACKS_MS = 1000;
 const MAX_NOTES = 10;
 
-const analyseTimeoutMs = (lengthMs: number): number => Math.min(15 * 60_000, 60_000 + 2 * lengthMs);
+const MAX_ANALYSE_MS = 15 * 60_000;
+const analyseTimeoutMs = (lengthMs: number): number => Math.min(MAX_ANALYSE_MS, 60_000 + 2 * lengthMs);
 const renderTimeoutMs = (lengthMs: number): number => Math.min(60 * 60_000, 5 * 60_000 + 12 * lengthMs);
 
 /** Runs FFmpeg and returns what it logged. `task` finishes the sentence "FFmpeg could not ...". */
@@ -66,6 +70,13 @@ export async function ffmpegFeatures(run: Runner, exe: string, signal: AbortSign
   const features = { ass: names.has("ass"), zscale: names.has("zscale"), tonemap: names.has("tonemap") };
   known.set(exe, features);
   return features;
+}
+
+/** Where a track ends, for files that don't store it, such as live recordings. Null when FFmpeg can't tell either. */
+async function readLength(deps: ToolDeps, input: string, track: "v" | "a"): Promise<number | null> {
+  const { stdout } = await ffmpeg(deps, "read this video to its end", lengthArgs(input, track), MAX_ANALYSE_MS);
+  const micros = Number([...stdout.matchAll(/^out_time_us=(\S+)/gm)].at(-1)?.[1]);
+  return Number.isFinite(micros) && micros > 0 ? Math.round(micros / 1000) : null;
 }
 
 export async function detectSilences(deps: ToolDeps, of: { input: string; noiseDb: number; minDurationSec: number; lengthMs: number }): Promise<Silence[]> {
@@ -114,6 +125,8 @@ export interface RenderEditInput {
    * not be had (the caller says why in `notes`), and an empty list that nobody speaks.
    */
   readonly captions: { readonly lines: readonly SpeechLine[] | null } | null;
+  /** A longer clip than this is not made. Null: any length will do. */
+  readonly maxLengthMs: number | null;
   readonly notes: readonly string[];
   /**
    * Called once the plan is made. Says where the finished clip goes (a `.mp4` path) and
@@ -126,6 +139,17 @@ export interface RenderedEdit {
   readonly plan: EditPlan;
   readonly result: EditResult;
   readonly outputPath: string;
+}
+
+function unevenTracksNote(pictureMs: number, soundMs: number | null): string | null {
+  if (soundMs === null || Math.abs(pictureMs - soundMs) <= UNEVEN_TRACKS_MS) return null;
+  const [first, second] = soundMs < pictureMs ? ["sound", "picture"] : ["picture", "sound"];
+  return `The ${first} ends ${(Math.abs(pictureMs - soundMs) / 1000).toFixed(1)} s before the ${second}, so the clip ends there too.`;
+}
+
+function checkMaxLength(lengthMs: number, maxLengthMs: number | null): void {
+  if (maxLengthMs === null || lengthMs <= maxLengthMs) return;
+  throw new MediaError(`The new edit would be ${(lengthMs / 1000).toFixed(1)} s long; the longest allowed is ${Number((maxLengthMs / 1000).toFixed(1))} s.`);
 }
 
 function checkClip(made: ProbeInfo, plan: EditPlan, hasAudio: boolean, plannedMs: number): void {
@@ -154,11 +178,11 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
 
   const info = await probeFile(deps.run, deps.ffprobe, source, deps.signal);
   const { hasAudio } = info;
-  const pictureMs = info.videoDurationMs;
-  if (!info.hasVideo || pictureMs === null) throw new MediaError("FFmpeg could not tell how long this video's picture is.");
-  const soundMs = hasAudio ? info.audioDurationMs : null;
+  const pictureMs = info.hasVideo ? (info.videoDurationMs ?? (await readLength(deps, source, "v"))) : null;
+  if (pictureMs === null) throw new MediaError("FFmpeg could not tell how long this video's picture is.");
+  const soundMs = hasAudio ? (info.audioDurationMs ?? (await readLength(deps, source, "a"))) : null;
   const lengthMs = editLengthMs(pictureMs, soundMs);
-  const fileMs = info.durationMs ?? pictureMs;
+  const fileMs = info.durationMs ?? Math.max(pictureMs, soundMs ?? 0);
 
   const trim: EditTrim = settings.trimSilence.enabled ? input.trim : "off";
   const captions = hasAudio ? input.captions : null;
@@ -172,10 +196,13 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
   if (cuts.keeps.length === 0) throw new MediaError("This video is too short to edit.");
   const cut: CutGraphInput = { fps, keeps: cuts.keeps, sourceFrames: frameCount(Math.max(pictureMs, soundMs ?? 0), fps) };
   const plannedMs = (cuts.keeps.reduce((sum, k) => sum + k.to - k.from, 0) * 1000) / fps;
+  checkMaxLength(plannedMs, input.maxLengthMs);
 
   const notes: string[] = [];
   const toneMap = isHdr(info.colorTransfer) && features.zscale && features.tonemap;
   if (isHdr(info.colorTransfer) && !toneMap) notes.push(HDR_NOTE);
+  const uneven = unevenTracksNote(pictureMs, soundMs);
+  if (uneven !== null) notes.push(uneven);
   if (cuts.note !== null) notes.push(cuts.note);
 
   let drawn: CaptionLine[] = [];
@@ -184,9 +211,11 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
   if (captions !== null && captions.lines !== null) {
     const seconds = lengthMs / 1000;
     drawn = mapLines(snapLines(cleanLines(captions.lines, seconds), silences, seconds), cuts.keeps, fps);
-    if (drawn.length === 0) {
+    if (captions.lines.length === 0) {
       captionsWanted = false;
       captionNote = NOBODY_SPEAKS_NOTE;
+    } else if (drawn.length === 0) {
+      captionNote = NO_TIMING_NOTE;
     } else if (!features.ass) {
       drawn = [];
       captionNote = NO_TEXT_NOTE;
@@ -204,7 +233,7 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
     startAtMs: input.startAtMs,
     captions: captionStyle,
     keeps: cuts.keeps,
-    sourceDurationMs: info.durationMs,
+    sourceDurationMs: fileMs,
     cutCount: cuts.cutCount,
     cutMs: cuts.cutMs,
     reason: input.reason,
@@ -234,6 +263,7 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
     height: plan.height,
     sourceWidth: info.width,
     sourceHeight: info.height,
+    pixelShape: info.pixelShape,
     toneMap,
     watermark: watermarkPath !== null,
     captions: captionStyle !== null,
@@ -252,6 +282,7 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
     await ffmpeg(deps, "make the edited clip", args, renderTimeoutMs(fileMs), captionStyle === null ? undefined : workDir);
     const made = await probeFile(deps.run, deps.ffprobe, partial, deps.signal);
     checkClip(made, plan, hasAudio, plannedMs);
+    checkMaxLength(made.durationMs ?? plannedMs, input.maxLengthMs);
     const { size } = await stat(partial);
     await rename(partial, output);
     return {

@@ -366,7 +366,20 @@ describe("a review that is interrupted", () => {
     const batch = h.pipeline.mustGetBatch(batchId);
     expect(batch).toMatchObject({ state: "failed", stage: "rvs", cliCallsUsed: 1 });
     expect(batch.note).toContain("budget");
-    expect(story(id)).toEqual([[1, "normal", "reviewing", null]]);
+    // This batch will not review the clip any more, so it no longer waits for that.
+    expect(story(id)).toEqual([[1, "normal", "failed", "unreviewed"]]);
+  });
+
+  it("leaves no clip waiting for a review when the batch stops before that stage", async () => {
+    manager({ maxCliCallsPerBatch: 1 });
+    editor({ burnCaptions: { enabled: true, stylePreset: "clean" } });
+    let listened = 0;
+    h.agy = () => (listened++ === 0 ? agyOk({ heard: true, lines: [{ startSec: 1, endSec: 2, text: "Hello" }] }) : agyOk(UNDERSTOOD));
+    const ids = [await load("one.mp4", "bytes-1"), await load("two.mp4", "bytes-2")];
+    const batch = await h.pipeline.startBatch(ids);
+    await drain();
+    expect(h.pipeline.mustGetBatch(batch.id)).toMatchObject({ state: "failed", stage: "editor" });
+    expect(ids.map((id) => story(id)[0])).toEqual([[1, "normal", "failed", "unreviewed"], [1, "normal", "failed", null]]);
   });
 
   it("re-edits after a restart without asking for the same review again", async () => {
@@ -426,6 +439,21 @@ describe("a re-edit that fails", () => {
       "editor failed: FFmpeg could not make the edited clip: Conversion failed!",
       "rvs warning: The re-edit failed, so the last good edit is used.",
     ]);
+  });
+});
+
+describe("a re-edit that comes out too long", () => {
+  it("keeps the clip that was short enough", async () => {
+    source(100, 40, 42.2);
+    rvs({ maxDurationSec: 98 });
+    editor({ trimSilence: { ...DEFAULT_EDITOR.trimSilence, minDurationSec: 1 } });
+    // Softer cuts keep 0.3 s more, which is 98.3 s.
+    answers(SOFTER);
+    const id = await load();
+    const batchId = await runBatch(id);
+    expect(story(id)).toEqual([[1, "normal", "failed", "failed"], [2, "softer", "failed", null]]);
+    expect(finalEdit(h.db, id, batchId)).toMatchObject({ attempt: 1, result: { durationMs: 98_000 } });
+    expect(renders()).toHaveLength(1);
   });
 });
 

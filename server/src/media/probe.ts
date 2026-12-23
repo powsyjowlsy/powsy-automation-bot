@@ -11,7 +11,9 @@ export interface ProbeInfo {
   readonly hasAudio: boolean;
   /** How the picture's brightness is coded; tells HDR clips apart. */
   readonly colorTransfer: string | null;
-  /** Each track's own length, or the file's when the track doesn't say. */
+  /** Width of one pixel for a height of 1, as displayed. 1 when the file doesn't say. */
+  readonly pixelShape: number;
+  /** Where each track ends, counted from the start of the file; the file's length when the track doesn't say. */
   readonly videoDurationMs: number | null;
   /** Null when there is no sound track. */
   readonly audioDurationMs: number | null;
@@ -29,7 +31,9 @@ const StreamSchema = z
     codec_type: z.string().optional(),
     width: z.number().int().positive().optional(),
     height: z.number().int().positive().optional(),
+    start_time: z.string().optional(),
     duration: z.string().optional(),
+    sample_aspect_ratio: z.string().optional(),
     color_transfer: z.string().optional(),
     tags: z.object({ rotate: z.string().optional(), DURATION: z.string().optional() }).loose().optional(),
     side_data_list: z.array(z.object({ rotation: z.number().optional() }).loose()).optional(),
@@ -38,7 +42,7 @@ const StreamSchema = z
 
 const ProbeSchema = z.object({
   streams: z.array(StreamSchema).default([]),
-  format: z.object({ format_name: z.string(), duration: z.string().optional() }).loose(),
+  format: z.object({ format_name: z.string(), start_time: z.string().optional(), duration: z.string().optional() }).loose(),
 });
 
 function rotation(s: z.infer<typeof StreamSchema>): number {
@@ -56,6 +60,18 @@ function toMs(text: string | undefined): number | null {
   return Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : null;
 }
 
+/** A start time can be a little below 0. */
+function startMs(text: string | undefined): number {
+  const seconds = Number(text ?? 0);
+  return Number.isFinite(seconds) ? Math.round(seconds * 1000) : 0;
+}
+
+function pixelShape(text: string | undefined): number {
+  const [, wide, high] = /^(\d+):(\d+)$/.exec(text ?? "") ?? [];
+  const shape = Number(wide) / Number(high);
+  return Number.isFinite(shape) && shape > 0 ? shape : 1;
+}
+
 export function parseProbe(stdout: string): ProbeInfo | null {
   let json: unknown;
   try {
@@ -69,10 +85,16 @@ export function parseProbe(stdout: string): ProbeInfo | null {
   const video = streams.find((s) => s.codec_type === "video");
   const audio = streams.find((s) => s.codec_type === "audio");
   const durationMs = toMs(format.duration);
-  const trackMs = (s: z.infer<typeof StreamSchema>): number | null => toMs(s.duration) ?? toMs(s.tags?.DURATION) ?? durationMs;
+  const trackMs = (s: z.infer<typeof StreamSchema>): number | null => {
+    // A stream's duration counts from its own start; the Matroska tag from the start of the file.
+    const own = toMs(s.duration);
+    if (own !== null) return Math.max(0, own + startMs(s.start_time) - startMs(format.start_time));
+    return toMs(s.tags?.DURATION) ?? durationMs;
+  };
   const turned = video !== undefined && rotation(video) === 90;
   const w = video?.width ?? null;
   const h = video?.height ?? null;
+  const shape = pixelShape(video?.sample_aspect_ratio);
   return {
     formatName: format.format_name,
     durationMs,
@@ -81,6 +103,7 @@ export function parseProbe(stdout: string): ProbeInfo | null {
     hasVideo: video !== undefined,
     hasAudio: audio !== undefined,
     colorTransfer: video?.color_transfer ?? null,
+    pixelShape: turned ? 1 / shape : shape,
     videoDurationMs: video === undefined ? null : trackMs(video),
     audioDurationMs: audio === undefined ? null : trackMs(audio),
   };

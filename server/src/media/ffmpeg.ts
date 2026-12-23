@@ -1,9 +1,9 @@
 import path from "node:path";
 import { MediaError, type Runner } from "./probe.js";
 
-/** 16 kHz mono 16-bit WAV: small, and enough for speech. */
+/** 16 kHz mono 16-bit WAV: small, and enough for speech. Its times are the video's, also when the sound starts late. */
 export function audioArgs(input: string, output: string): string[] {
-  return ["-nostdin", "-hide_banner", "-v", "error", "-y", "-i", input, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", output];
+  return ["-nostdin", "-hide_banner", "-v", "error", "-y", "-i", input, "-vn", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", output];
 }
 
 /** One frame at `seconds`, scaled to 512 px wide, as JPEG. Seeking before -i is fast. */

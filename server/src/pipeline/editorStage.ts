@@ -30,6 +30,8 @@ export interface EditRequest {
   readonly startAtMs: number;
   /** True finds out when each line is spoken; an answer from an earlier edit is used as it is. */
   readonly captions: boolean | Speech;
+  /** The re-edit fails when it would be longer than this. Null for a first edit, whose length the review checks. */
+  readonly maxLengthMs: number | null;
   /** Why this is a re-edit; null for a first edit. */
   readonly reason: string | null;
 }
@@ -48,7 +50,7 @@ function clipPath(dataDir: string, params: BotParamsMap, videoId: string, attemp
 }
 
 /** A plan for an edit that cuts nothing or never got as far as a plan. */
-function emptyPlan(mode: EditPlan["mode"], { video, params, trim, startAtMs, reason }: Omit<EditRequest, "batch" | "captions">): EditPlan {
+function emptyPlan(mode: EditPlan["mode"], { video, params, trim, startAtMs, reason }: Omit<EditRequest, "batch" | "captions" | "maxLengthMs">): EditPlan {
   const { resolution, fps } = params.editor;
   return {
     version: 1,
@@ -80,7 +82,7 @@ export async function cleanUpInterrupted({ deps }: EditorTools, video: StoredVid
  * says why and the error is thrown on. Waiting for quota leaves no row: the job runs again.
  */
 export async function makeEdit({ deps, log, understanding }: EditorTools, request: EditRequest, signal: AbortSignal): Promise<void> {
-  const { video, batch, params, trim, startAtMs, reason } = request;
+  const { video, batch, params, trim, startAtMs, maxLengthMs, reason } = request;
   const { db } = deps;
   const { watermarkPath } = params.editor;
   const workFolder = (attempt: number): string => path.join(mediaDirs(deps.dataDir, params.loader.stagingDir).work, video.id, `edit-${attempt}`);
@@ -103,6 +105,7 @@ export async function makeEdit({ deps, log, understanding }: EditorTools, reques
         startAtMs,
         reason,
         captions: speech,
+        maxLengthMs,
         notes: speech?.notes ?? [],
         claim: (made) => {
           const edit = createEdit(db, { videoId: video.id, batchId: batch.id, plan: made, state: "rendering" }, deps.now());
@@ -137,7 +140,7 @@ export async function runEditor(tools: EditorTools, video: StoredVideo, batch: B
   // The job can run again when the app closed right after the edit was made.
   if (finalEdit(deps.db, video.id, batch.id) !== null) return;
 
-  const first = { video, batch, params, trim: params.editor.trimSilence.enabled ? "normal" : "off", startAtMs: 0, reason: null } as const;
+  const first = { video, batch, params, trim: params.editor.trimSilence.enabled ? "normal" : "off", startAtMs: 0, maxLengthMs: null, reason: null } as const;
   if (params.editor.enabled) {
     await makeEdit(tools, { ...first, captions: params.editor.burnCaptions.enabled }, signal);
     return;

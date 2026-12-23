@@ -14,6 +14,8 @@ export function isHdr(colorTransfer: string | null): boolean {
 
 const TONE_MAP =
   "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+/** Some camcorders store narrow pixels that are meant to be shown wider. */
+const SQUARE_PIXELS = "scale=trunc(iw*sar/2)*2:ih,setsar=1";
 const SAMPLE_RATE = 48_000;
 /** Shapes closer than this fill the frame; others are shown whole. */
 const SHAPE_TOLERANCE = 0.01;
@@ -30,6 +32,8 @@ export interface VideoGraphInput extends CutGraphInput {
   readonly height: number;
   readonly sourceWidth: number | null;
   readonly sourceHeight: number | null;
+  /** Width of one source pixel for a height of 1, as displayed. */
+  readonly pixelShape: number;
   /** Only when the source is HDR and FFmpeg has the filters. */
   readonly toneMap: boolean;
   /** The image is the second input. */
@@ -52,9 +56,9 @@ function even(value: number): number {
 }
 
 function fitFilters(input: VideoGraphInput): string {
-  const { width: w, height: h, sourceWidth, sourceHeight } = input;
+  const { width: w, height: h, sourceWidth, sourceHeight, pixelShape } = input;
   const cover = (bw: number, bh: number): string => `scale=${bw}:${bh}:force_original_aspect_ratio=increase,crop=${bw}:${bh}`;
-  if (sourceWidth !== null && sourceHeight !== null && Math.abs(sourceWidth / sourceHeight / (w / h) - 1) <= SHAPE_TOLERANCE) {
+  if (sourceWidth !== null && sourceHeight !== null && Math.abs((sourceWidth * pixelShape) / sourceHeight / (w / h) - 1) <= SHAPE_TOLERANCE) {
     return `${cover(w, h)},setsar=1`;
   }
   // The blurred background is made small first, which is much faster.
@@ -70,9 +74,11 @@ export function videoGraph(input: VideoGraphInput): string {
   const { fps, width, height } = input;
   const filters = [
     ...(input.toneMap ? [TONE_MAP] : []),
-    `fps=${fps}`,
+    // From time 0, like the sound: a picture that starts late keeps its first frame until then.
+    `fps=${fps}:start_time=0`,
     ...(wholeClip(input) ? [] : [`select='${selectExpression(input.keeps)}'`]),
     `setpts=N/${fps}/TB`,
+    ...(input.pixelShape === 1 ? [] : [SQUARE_PIXELS]),
     fitFilters(input),
   ];
   let graph = `[0:v:0]${filters.join(",")}`;
@@ -104,6 +110,11 @@ const INPUT_FLAGS = ["-nostdin", "-hide_banner", "-nostats"] as const;
 export function detectArgs(input: string, noiseDb: number, minDurationSec: number): string[] {
   const filter = `silencedetect=noise=${noiseDb}dB:d=${Math.min(0.3, minDurationSec)}`;
   return [...INPUT_FLAGS, "-i", input, "-vn", "-af", filter, "-f", "null", "-"];
+}
+
+/** Reads one track to its end without decoding it. The last `out_time_us` it prints is where the track ends. */
+export function lengthArgs(input: string, track: "v" | "a"): string[] {
+  return [...INPUT_FLAGS, "-progress", "pipe:1", "-i", input, "-map", `0:${track}:0`, "-c", "copy", "-f", "null", "-"];
 }
 
 export function measureArgs(input: string, graph: string): string[] {

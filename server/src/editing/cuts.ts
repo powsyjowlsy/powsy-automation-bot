@@ -50,6 +50,11 @@ export function frameCount(durationMs: number, fps: number): number {
   return Math.floor((durationMs / 1000) * fps + 0.001);
 }
 
+/** The first frame that is kept when a clip starts later. */
+function startFrame(startAtMs: number, fps: number): number {
+  return Math.floor((startAtMs / 1000) * fps + EPSILON);
+}
+
 export interface CutInput {
   readonly durationMs: number;
   readonly fps: number;
@@ -151,7 +156,7 @@ export function planCuts(input: CutInput): CutPlan {
     note = QUIET_NOTE;
   }
 
-  const skip = Math.floor((input.startAtMs / 1000) * fps + EPSILON);
+  const skip = startFrame(input.startAtMs, fps);
   const later = keeps.map((k) => ({ from: Math.max(k.from, skip), to: k.to })).filter((k) => size(k) > 0);
   // A start past the last kept frame would leave no clip at all, so it is ignored.
   if (later.length > 0) keeps = later;
@@ -163,9 +168,9 @@ export function planCuts(input: CutInput): CutPlan {
 
 /** A plan's cuts, without the start that a re-edit skips on request. */
 export function quietCuts({ startAtMs, fps, keeps, cutCount, cutMs }: EditPlan): { count: number; ms: number } {
-  const startFrame = Math.floor((startAtMs / 1000) * fps);
-  if (startFrame === 0 || keeps[0]?.from !== startFrame) return { count: cutCount, ms: cutMs };
-  return { count: cutCount - 1, ms: cutMs - Math.round((startFrame / fps) * 1000) };
+  const skip = startFrame(startAtMs, fps);
+  if (skip === 0 || keeps[0]?.from !== skip) return { count: cutCount, ms: cutMs };
+  return { count: cutCount - 1, ms: cutMs - Math.round((skip / fps) * 1000) };
 }
 
 /** With no keeps there is no edit, and both time lines are the same. */

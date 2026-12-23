@@ -8,9 +8,11 @@ import os from "node:os";
 import path from "node:path";
 import { DEFAULT_EDITOR, type EditorParams } from "@powsy/shared";
 import { z } from "zod";
+import { sourceToEditedMs } from "../src/editing/cuts.js";
 import { HDR_NOTE } from "../src/editing/graph.js";
 import { SILENT_NOTE } from "../src/editing/loudness.js";
 import { renderEdit, type RenderedEdit, type RenderEditInput } from "../src/editing/render.js";
+import { extractAudio } from "../src/media/ffmpeg.js";
 import { probeFile } from "../src/media/probe.js";
 import { findExecutable, runProcess } from "../src/proc/run.js";
 
@@ -70,6 +72,7 @@ async function edit(name: string, source: string, options: Options = {}): Promis
       startAtMs: 0,
       reason: null,
       captions: options.captions ?? null,
+      maxLengthMs: null,
       notes: [],
       claim: () => ({ output: file(`${name}-edited.mp4`), workDir: file(`${name}-work`) }),
     },
@@ -291,6 +294,77 @@ async function variableWebm(): Promise<void> {
   await inStep("WebM", made);
 }
 
+const WEBM = ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1M", "-c:a", "libopus"];
+
+/** When FFmpeg's log says the first black picture or silence ends, in seconds. */
+async function firstEnd(source: string, filter: readonly string[], name: string): Promise<number> {
+  const { stderr } = await run(ffmpeg, ["-nostdin", "-hide_banner", "-nostats", "-i", source, ...filter, "-f", "null", "-"]);
+  return Number(new RegExp(`${name}:\\s*([\\d.]+)`).exec(stderr)?.[1]);
+}
+
+const soundReturns = (source: string): Promise<number> => firstEnd(source, ["-vn", "-af", "silencedetect=noise=-35dB:d=0.1"], "silence_end");
+
+/** The picture turns white and the sound returns at 5 s; the picture track only starts at 0.5 s. */
+async function latePicture(ending: "mp4" | "webm"): Promise<void> {
+  const source = file(`late-picture.${ending}`);
+  await make([
+    "-itsoffset", "0.5", ...lavfi("color=c=black:size=270x480:rate=30:duration=7.5,drawbox=color=white:t=fill:enable='gte(t,4.499)'"),
+    ...lavfi(tone(8, "between(t,3,5)")), ...(ending === "mp4" ? FAST : WEBM), source,
+  ]);
+  const made = await edit(`late-picture-${ending}`, source, { size: "270x480" });
+  const planned = sourceToEditedMs(made.plan.keeps, made.plan.fps, 5000) / 1000;
+  const white = await firstEnd(made.outputPath, ["-an", "-vf", "blackdetect=d=0.1"], "black_end");
+  const sound = await soundReturns(made.outputPath);
+  report(
+    made.plan.cutCount === 1 && Math.abs(white - sound) <= 0.05 && Math.abs(sound - planned) <= 0.05,
+    `picture starts late, ${ending}`,
+    `flash at ${white.toFixed(2)} s, sound at ${sound.toFixed(2)} s, planned ${planned.toFixed(2)} s`,
+  );
+}
+
+async function lateSound(): Promise<void> {
+  const source = file("late-sound.mp4");
+  await make([...lavfi(flat("270x480", 4)), "-itsoffset", "0.5", ...lavfi(tone(3.5, "between(t,1,1.5)")), ...FAST, source]);
+  const wav = file("late-sound.wav");
+  await extractAudio(runProcess, ffmpeg, source, wav, 4000);
+  // The gap at the start is the first silence, the quiet part the second.
+  const { stderr } = await run(ffmpeg, ["-nostdin", "-hide_banner", "-nostats", "-i", wav, "-af", "silencedetect=noise=-35dB:d=0.1", "-f", "null", "-"]);
+  const ends = [...stderr.matchAll(/silence_end:\s*([\d.]+)/g)].map((m) => Number(m[1]));
+  report(ends.length === 2 && Math.abs((ends[0] ?? 0) - 0.5) <= 0.05 && Math.abs((ends[1] ?? 0) - 2) <= 0.05, "sound starts late, WAV", `sound returns at ${ends.join(" and ")} s, 0.5 and 2 s in the video`);
+}
+
+async function noStoredLength(): Promise<void> {
+  const source = file("live.webm");
+  await make([...lavfi(moving("270x480", 8)), ...lavfi(tone(8, "between(t,3,5)")), ...WEBM, "-f", "webm", "-live", "1", source]);
+  const stored = (await probeFile(runProcess, ffprobe, source)).durationMs;
+  const made = await edit("live", source, { size: "270x480" });
+  report(stored === null && made.plan.cutCount === 1 && Math.abs((made.plan.sourceDurationMs ?? 0) - 8000) <= 50, "WebM without a length", `read as ${made.plan.sourceDurationMs} ms, ${made.plan.cutCount} cut`);
+  await inStep("WebM without a length", made);
+}
+
+async function shortSound(): Promise<void> {
+  const source = file("short-sound.mp4");
+  await make([...lavfi(flat("270x480", 10)), ...lavfi(tone(3)), ...FAST, source]);
+  const made = await edit("short-sound", source, { size: "270x480" });
+  report(made.result.notes.length === 1 && Math.abs((made.result.durationMs ?? 0) - 3000) <= 100, "short sound", made.result.notes.join(" "));
+}
+
+async function widePixels(): Promise<void> {
+  // A box that is square only when the pixels are shown 4:3 wide.
+  const source = file("pixels.mp4");
+  await make([...lavfi("color=c=black:size=1440x1080:rate=30:duration=1,drawbox=x=585:y=360:w=270:h=360:color=white:t=fill,setsar=4/3"), ...FAST, source]);
+  const made = await edit("pixels", source, { size: "360x640" });
+  const at = await frame(made.outputPath, 0.5);
+  const run = (dx: number, dy: number): number => {
+    let n = 0;
+    while (at(180 + n * dx, 320 + n * dy)[1] > 128) n++;
+    return n;
+  };
+  const wide = run(1, 0) + run(-1, 0);
+  const high = run(0, 1) + run(0, -1);
+  report(wide > 60 && wide < 76 && Math.abs(wide - high) <= 3, "wide pixels", `a square came out ${wide} by ${high}`);
+}
+
 async function manyCuts(): Promise<void> {
   const source = await clip("many.mp4", flat("270x480", 91), tone(91, "gte(mod(t,1.3),0.6)"));
   const made = await edit("many", source, { size: "270x480", settings: { trimSilence: { enabled: true, noiseDb: -35, minDurationSec: 0.5 } } });
@@ -330,6 +404,12 @@ try {
     ["no sound", noSound],
     ["silent sound", silentSound],
     ["WebM", variableWebm],
+    ["late picture, MP4", () => latePicture("mp4")],
+    ["late picture, WebM", () => latePicture("webm")],
+    ["late sound", lateSound],
+    ["no stored length", noStoredLength],
+    ["short sound", shortSound],
+    ["wide pixels", widePixels],
   ];
   // Two at a time: the clips don't share anything.
   const worker = async (): Promise<void> => {

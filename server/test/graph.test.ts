@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { audioGraph, detectArgs, isHdr, measureArgs, renderArgs, selectExpression, videoGraph, type VideoGraphInput } from "../src/editing/graph.js";
+import { audioGraph, detectArgs, isHdr, lengthArgs, measureArgs, renderArgs, selectExpression, videoGraph, type VideoGraphInput } from "../src/editing/graph.js";
 
 const BASE: VideoGraphInput = {
   width: 1080,
@@ -7,6 +7,7 @@ const BASE: VideoGraphInput = {
   fps: 30,
   sourceWidth: 1080,
   sourceHeight: 1920,
+  pixelShape: 1,
   keeps: [{ from: 0, to: 300 }],
   sourceFrames: 300,
   toneMap: false,
@@ -24,19 +25,26 @@ const FIT =
 
 describe("picture graph", () => {
   it("fills the frame when the shape matches within 1%", () => {
-    expect(videoGraph(BASE)).toBe(`[0:v:0]fps=30,setpts=N/30/TB,${FILL},format=yuv420p[v]`);
+    expect(videoGraph(BASE)).toBe(`[0:v:0]fps=30:start_time=0,setpts=N/30/TB,${FILL},format=yuv420p[v]`);
     expect(videoGraph({ ...BASE, sourceWidth: 1088 })).toContain(FILL);
     expect(videoGraph({ ...BASE, sourceWidth: 1100 })).toContain("gblur");
   });
 
   it("shows another shape whole over a blurred copy", () => {
-    expect(videoGraph({ ...BASE, sourceWidth: 1280, sourceHeight: 720 })).toBe(`[0:v:0]fps=30,setpts=N/30/TB,${FIT},format=yuv420p[v]`);
+    expect(videoGraph({ ...BASE, sourceWidth: 1280, sourceHeight: 720 })).toBe(`[0:v:0]fps=30:start_time=0,setpts=N/30/TB,${FIT},format=yuv420p[v]`);
     expect(videoGraph({ ...BASE, sourceWidth: null, sourceHeight: null })).toContain(FIT);
+  });
+
+  it("widens pixels that are not square before it fits the picture", () => {
+    const camcorder = { ...BASE, sourceWidth: 1440, sourceHeight: 1080, pixelShape: 4 / 3 };
+    expect(videoGraph(camcorder)).toBe(`[0:v:0]fps=30:start_time=0,setpts=N/30/TB,scale=trunc(iw*sar/2)*2:ih,setsar=1,${FIT},format=yuv420p[v]`);
+    // 1440 x 1080 with these pixels is shown as 16:9, so it fills a 16:9 output.
+    expect(videoGraph({ ...camcorder, width: 1920, height: 1080 })).not.toContain("gblur");
   });
 
   it("selects the kept frames when there are cuts", () => {
     expect(selectExpression(CUTS)).toBe("between(n,0,153)+between(n,222,299)");
-    expect(videoGraph({ ...BASE, keeps: CUTS })).toBe(`[0:v:0]fps=30,select='between(n,0,153)+between(n,222,299)',setpts=N/30/TB,${FILL},format=yuv420p[v]`);
+    expect(videoGraph({ ...BASE, keeps: CUTS })).toBe(`[0:v:0]fps=30:start_time=0,select='between(n,0,153)+between(n,222,299)',setpts=N/30/TB,${FILL},format=yuv420p[v]`);
   });
 
   it("selects when the other track runs longer than the edit", () => {
@@ -46,16 +54,16 @@ describe("picture graph", () => {
   it("converts HDR before anything else", () => {
     expect(videoGraph({ ...BASE, toneMap: true })).toBe(
       "[0:v:0]zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p," +
-        `fps=30,setpts=N/30/TB,${FILL},format=yuv420p[v]`,
+        `fps=30:start_time=0,setpts=N/30/TB,${FILL},format=yuv420p[v]`,
     );
     expect([isHdr("arib-std-b67"), isHdr("smpte2084"), isHdr("bt709"), isHdr(null)]).toEqual([true, true, false, false]);
   });
 
   it("draws the watermark, then the captions", () => {
     expect(videoGraph({ ...BASE, watermark: true, captions: true })).toBe(
-      `[0:v:0]fps=30,setpts=N/30/TB,${FILL}[m];[1:v]scale=194:-2[w];[m][w]overlay=W-w-54:154,ass=captions.ass,format=yuv420p[v]`,
+      `[0:v:0]fps=30:start_time=0,setpts=N/30/TB,${FILL}[m];[1:v]scale=194:-2[w];[m][w]overlay=W-w-54:154,ass=captions.ass,format=yuv420p[v]`,
     );
-    expect(videoGraph({ ...BASE, captions: true })).toBe(`[0:v:0]fps=30,setpts=N/30/TB,${FILL},ass=captions.ass,format=yuv420p[v]`);
+    expect(videoGraph({ ...BASE, captions: true })).toBe(`[0:v:0]fps=30:start_time=0,setpts=N/30/TB,${FILL},ass=captions.ass,format=yuv420p[v]`);
   });
 });
 
@@ -74,6 +82,11 @@ describe("FFmpeg arguments", () => {
   it("detects silences", () => {
     expect(detectArgs("/in/a b.mp4", -35, 0.6)).toEqual(["-nostdin", "-hide_banner", "-nostats", "-i", "/in/a b.mp4", "-vn", "-af", "silencedetect=noise=-35dB:d=0.3", "-f", "null", "-"]);
     expect(detectArgs("in.mp4", -40, 0.2)).toContain("silencedetect=noise=-40dB:d=0.2");
+  });
+
+  it("reads one track to its end to find its length", () => {
+    expect(lengthArgs("in.webm", "v").join(" ")).toBe("-nostdin -hide_banner -nostats -progress pipe:1 -i in.webm -map 0:v:0 -c copy -f null -");
+    expect(lengthArgs("in.webm", "a")).toContain("0:a:0");
   });
 
   it("measures the sound without writing a file", () => {

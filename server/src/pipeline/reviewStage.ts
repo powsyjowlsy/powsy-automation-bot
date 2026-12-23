@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { Batch, BotParamsMap, EditReview, EngineId } from "@powsy/shared";
 import { REVIEW_JSON_SCHEMA, ReviewAnswerSchema, buildReviewPrompt, checkLength, editLength, judge, problemText, reEditReason, reviewFrameTimes, type ReviewAnswer, type ReviewMaterial } from "../bots/rvs.js";
-import { inTransaction } from "../db/database.js";
+import { inTransaction, type Db } from "../db/database.js";
 import { BudgetExhaustedError, EngineFailedError, EngineSetupError, QuotaError, callEngine, chooseEngine } from "../engines/engineCalls.js";
 import { countReEdits, finalEdit, setEditResult, setEditReview, type StoredEdit } from "../media/edits.js";
 import { extractFramesAt } from "../media/ffmpeg.js";
@@ -98,7 +98,7 @@ async function editAgain(tools: EditorTools, { video, batch, params }: ReviewJob
   const leftOut = captionNotes(result);
   const captions = change.captions && leftOut.length > 0 && storedSpeechLines(deps.db, video.id) === null ? { lines: null, notes: leftOut } : change.captions;
   try {
-    await makeEdit(tools, { video, batch, params, trim: change.trim, startAtMs: change.startAtMs, captions, reason: reEditReason(problems) }, signal);
+    await makeEdit(tools, { video, batch, params, trim: change.trim, startAtMs: change.startAtMs, captions, maxLengthMs: params.rvs.maxDurationSec * 1000, reason: reEditReason(problems) }, signal);
     return true;
   } catch (err) {
     if (signal.aborted || err instanceof QuotaError || err instanceof BudgetExhaustedError) throw err;
@@ -112,6 +112,13 @@ async function editAgain(tools: EditorTools, { video, batch, params }: ReviewJob
     log("rvs", "warn", "warning", "The re-edit failed, so the last good edit is used.", video.id);
     return false;
   }
+}
+
+/** Says so when a clip still waits for a review that this batch will not make any more. */
+export function closeOpenReview(db: Db, videoId: string, batchId: string, now: Date): void {
+  const edit = finalEdit(db, videoId, batchId);
+  if (edit === null || edit.review !== null) return;
+  setEditReview(db, edit.id, { outcome: "unreviewed", engine: null, problems: [], change: null, at: now.toISOString() }, now);
 }
 
 /** The review stage for one video. */

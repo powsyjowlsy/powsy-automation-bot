@@ -104,7 +104,7 @@ export function checkLength(edit: ReviewedEdit, settings: Pick<RvsParams, "minDu
 const LESS_CUTTING: Readonly<Record<EditTrim, number>> = { normal: 0, softer: 1, off: 2 };
 
 /** The next edit's values, or null when the answer asks for nothing that would really change this one. */
-export function nextChange(edit: ReviewedEdit, answer: ReviewAnswer, settings: Pick<RvsParams, "minDurationSec" | "checkHookFirst3Sec">): ReviewChange | null {
+export function nextChange(edit: ReviewedEdit, answer: ReviewAnswer, settings: Pick<RvsParams, "minDurationSec" | "maxDurationSec" | "checkHookFirst3Sec">): ReviewChange | null {
   const { plan, result } = edit;
   if (plan.mode !== "edit") return null;
   const asked = answer.change;
@@ -112,23 +112,30 @@ export function nextChange(edit: ReviewedEdit, answer: ReviewAnswer, settings: P
   // With no quiet part cut, cutting less would make the same clip again.
   const wanted = asked.trim === "keep" ? plan.trim : asked.trim;
   const lessCutting = quietCuts(plan).count > 0 && LESS_CUTTING[wanted] > LESS_CUTTING[plan.trim];
-  const trim = lessCutting ? wanted : plan.trim;
+  let trim = lessCutting ? wanted : plan.trim;
 
-  let { startAtMs } = plan;
-  if (settings.checkHookFirst3Sec && asked.startAtSec >= MIN_SKIP_SEC) {
+  const startWith = (cuts: EditTrim): number => {
+    if (!settings.checkHookFirst3Sec || asked.startAtSec < MIN_SKIP_SEC) return plan.startAtMs;
     const skipMs = asked.startAtSec * 1000;
     const inSourceMs = Math.round(editedToSourceMs(plan.keeps, plan.fps, skipMs));
     // Softer cuts leave at least as much as the present ones.
-    const leftMs = trim === "off" ? (plan.sourceDurationMs ?? 0) - inSourceMs : (editLength(edit) ?? 0) - skipMs;
-    if (leftMs >= settings.minDurationSec * 1000) startAtMs = inSourceMs;
+    const leftMs = cuts === "off" ? (plan.sourceDurationMs ?? 0) - inSourceMs : (editLength(edit) ?? 0) - skipMs;
+    return leftMs >= settings.minDurationSec * 1000 ? inSourceMs : plan.startAtMs;
+  };
+  let startAtMs = startWith(trim);
+  // Without its cuts the clip could be too long to post. How much softer cuts leave is only known once they are planned.
+  const uncutMs = result?.durationMs == null ? (plan.sourceDurationMs ?? 0) : result.durationMs + plan.cutMs;
+  if (lessCutting && trim === "off" && uncutMs - startAtMs > settings.maxDurationSec * 1000) {
+    trim = plan.trim;
+    startAtMs = startWith(trim);
   }
 
   const dropCaptions = asked.captions === "off" && plan.captions !== null;
-  if (!lessCutting && startAtMs === plan.startAtMs && !dropCaptions) return null;
+  if (trim === plan.trim && startAtMs === plan.startAtMs && !dropCaptions) return null;
   return { trim, startAtMs, captions: result?.captionsWanted === true && !dropCaptions };
 }
 
-export function judge(edit: ReviewedEdit, answer: ReviewAnswer, settings: Pick<RvsParams, "minDurationSec" | "checkHookFirst3Sec">): Judgement {
+export function judge(edit: ReviewedEdit, answer: ReviewAnswer, settings: Pick<RvsParams, "minDurationSec" | "maxDurationSec" | "checkHookFirst3Sec">): Judgement {
   const hook = settings.checkHookFirst3Sec;
   const problems: ReviewProblem[] = answer.problems.filter((p) => hook || p.code !== "weak-hook").map((p) => ({ code: p.code, message: p.message.replace(/\s+/g, " ") }));
   const { trim, startAtSec, captions } = answer.change;

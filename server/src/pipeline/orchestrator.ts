@@ -43,7 +43,7 @@ import { batchVideoIds, createBatch, getBatch, setBatchAudit, setBatchProgress }
 import { runEditor } from "./editorStage.js";
 import { occupiedSlots, postsForVideos, upsertPlannedPost, markHanded } from "./posts.js";
 import { enqueueJob, jobsForBatch, videosWithActiveJobs, type Job } from "./queue.js";
-import { runReview } from "./reviewStage.js";
+import { closeOpenReview, runReview } from "./reviewStage.js";
 import { captionNotes } from "./speechLines.js";
 import { toolPath, type PipelineDeps, type StageLog } from "./stage.js";
 import { Understanding } from "./understanding.js";
@@ -181,8 +181,15 @@ export class Pipeline {
   afterJob(job: Job): void {
     if (job.batchId === null) return;
     const batch = getBatch(this.deps.db, job.batchId);
-    if (batch === null || batch.state !== "running" || batch.stage !== job.bot) return;
-    const open = jobsForBatch(this.deps.db, batch.id).some((j) => j.bot === batch.stage && (j.state === "queued" || j.state === "running" || j.state === "parked"));
+    if (batch === null) return;
+    if (job.bot === "rvs" && job.state === "failed" && job.videoId !== null) closeOpenReview(this.deps.db, job.videoId, batch.id, this.deps.now());
+    const openJobs = jobsForBatch(this.deps.db, batch.id).filter((j) => j.state === "queued" || j.state === "running" || j.state === "parked");
+    if (batch.state === "failed" && openJobs.length === 0) {
+      // A stopped batch never gets to its review stage.
+      for (const videoId of batchVideoIds(this.deps.db, batch.id)) closeOpenReview(this.deps.db, videoId, batch.id, this.deps.now());
+    }
+    if (batch.state !== "running" || batch.stage !== job.bot) return;
+    const open = openJobs.some((j) => j.bot === batch.stage);
     if (open) return;
     const next = NEXT_STAGE[batch.stage];
     if (next === "finished") {

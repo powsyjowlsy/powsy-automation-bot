@@ -5,6 +5,7 @@ import { DEFAULT_EDITOR, type EditPlan, type EditorParams } from "@powsy/shared"
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { detectSilences, ffmpegFeatures, measureLoudness, renderEdit, type RenderEditInput } from "../src/editing/render.js";
 import { watermarkProblem } from "../src/editing/watermark.js";
+import { audioArgs } from "../src/media/ffmpeg.js";
 import { mediaDirs } from "../src/media/paths.js";
 import { MediaError, parseProbe, type Runner } from "../src/media/probe.js";
 import type { RunOptions, RunResult } from "../src/proc/run.js";
@@ -26,21 +27,26 @@ interface ProbeShape {
   height?: number;
   audio?: boolean;
   transfer?: string;
+  soundSeconds?: number;
+  /** False: no length is stored, as in a live recording. */
+  known?: boolean;
+  pixels?: string;
 }
 
-function probeJson({ seconds = 10, width = 1080, height = 1920, audio = true, transfer }: ProbeShape = {}): string {
+function probeJson({ seconds = 10, width = 1080, height = 1920, audio = true, transfer, soundSeconds = seconds, known = true, pixels }: ProbeShape = {}): string {
+  const duration = (of: number) => (known ? { duration: String(of) } : {});
   return JSON.stringify({
     streams: [
-      { codec_type: "video", width, height, duration: String(seconds), ...(transfer ? { color_transfer: transfer } : {}) },
-      ...(audio ? [{ codec_type: "audio", duration: String(seconds) }] : []),
+      { codec_type: "video", width, height, ...duration(seconds), ...(transfer ? { color_transfer: transfer } : {}), ...(pixels ? { sample_aspect_ratio: pixels } : {}) },
+      ...(audio ? [{ codec_type: "audio", ...duration(soundSeconds) }] : []),
     ],
-    format: { format_name: "mov,mp4", duration: String(seconds) },
+    format: { format_name: "mov,mp4", ...duration(Math.max(seconds, soundSeconds)) },
   });
 }
 
 const report = (lufs: string): RunResult => result({ stderr: `[Parsed_loudnorm_0 @ 1]\n{\n  "input_i": "${lufs}",\n  "input_tp": "-3.0"\n}\n` });
 
-type Kind = "filters" | "detect" | "measure" | "render" | "probe";
+type Kind = "length" | "filters" | "detect" | "measure" | "render" | "probe";
 
 interface Seen {
   kind: Kind;
@@ -56,6 +62,7 @@ let sourceProbe: ProbeShape;
 let outputProbe: ProbeShape;
 let silences: string;
 let loudness: string[];
+let trackEnds: { v: string; a: string };
 let filters: string;
 let renderResult: RunResult;
 let controller: AbortController;
@@ -63,6 +70,7 @@ let abortDuringRender: boolean;
 
 const kindOf = (command: string, args: readonly string[]): Kind => {
   if (command === "/bin/ffprobe") return "probe";
+  if (args.includes("-progress")) return "length";
   if (args.includes("-filters")) return "filters";
   if (args.some((a) => a.startsWith("silencedetect="))) return "detect";
   return args.at(-1) === "-" ? "measure" : "render";
@@ -73,6 +81,7 @@ const run: Runner = (command: string, options: RunOptions) => {
   seen.push({ kind, args: options.args, timeoutMs: options.timeoutMs, cwd: options.cwd });
   const last = options.args.at(-1) ?? "";
   if (kind === "probe") return Promise.resolve(result({ stdout: probeJson(last.endsWith(".part.mp4") ? outputProbe : sourceProbe) }));
+  if (kind === "length") return Promise.resolve(result({ stdout: `out_time_us=1000\nprogress=continue\nout_time_us=${trackEnds[options.args.includes("0:v:0") ? "v" : "a"]}\nprogress=end\n` }));
   if (kind === "filters") return Promise.resolve(result({ stdout: filters }));
   if (kind === "detect") return Promise.resolve(result({ stderr: silences }));
   if (kind === "measure") return Promise.resolve(report(loudness.length > 1 ? (loudness.shift() ?? "-14") : (loudness[0] ?? "-14")));
@@ -102,6 +111,7 @@ function input(over: Partial<RenderEditInput> = {}, settings: Partial<EditorPara
     startAtMs: 0,
     reason: null,
     captions: null,
+    maxLengthMs: null,
     notes: [],
     claim: (plan) => {
       claimed.push(plan);
@@ -126,6 +136,7 @@ beforeEach(() => {
   outputProbe = {};
   silences = "";
   loudness = ["-14"];
+  trackEnds = { v: "N/A", a: "N/A" };
   filters = FILTERS;
   renderResult = result();
   controller = new AbortController();
@@ -155,6 +166,23 @@ describe("probing", () => {
     expect(info).toMatchObject({ videoDurationMs: 3000, audioDurationMs: null, colorTransfer: null });
   });
 
+  it("counts a track's length from the start of the file", () => {
+    const probe = (streams: unknown[], start_time?: string) => parseProbe(JSON.stringify({ streams, format: { format_name: "x", duration: "6", start_time } }));
+    // An MP4 track says how long it lasts; it can begin later than the file does.
+    expect(
+      probe([{ codec_type: "video", start_time: "1.5", duration: "5.5" }, { codec_type: "audio", start_time: "1.0", duration: "6" }], "1.0"),
+    ).toMatchObject({ videoDurationMs: 6000, audioDurationMs: 6000 });
+    // A WebM tag already says when the track ends.
+    expect(probe([{ codec_type: "video", start_time: "0.5", tags: { DURATION: "00:00:06.000000000" } }], "0")).toMatchObject({ videoDurationMs: 6000 });
+  });
+
+  it("reads the shape of the pixels as displayed", () => {
+    const shape = (stream: object) => parseProbe(JSON.stringify({ streams: [{ codec_type: "video", width: 1440, height: 1080, ...stream }], format: { format_name: "x" } }))?.pixelShape;
+    expect(shape({ sample_aspect_ratio: "4:3" })).toBeCloseTo(4 / 3);
+    expect(shape({ sample_aspect_ratio: "4:3", side_data_list: [{ rotation: -90 }] })).toBeCloseTo(3 / 4);
+    expect([shape({}), shape({ sample_aspect_ratio: "0:1" }), shape({ sample_aspect_ratio: "N/A" }), shape({ sample_aspect_ratio: "1:1" })]).toEqual([1, 1, 1, 1]);
+  });
+
   it("has a folder for edited clips inside the data folder", () => {
     expect(mediaDirs(dir, "staging").edited).toBe(path.join(dir, "edited"));
   });
@@ -181,6 +209,10 @@ describe("FFmpeg's filters", () => {
 });
 
 describe("listening with FFmpeg", () => {
+  it("keeps the time before a late sound track in the WAV", () => {
+    expect(audioArgs("in.mp4", "out.wav").join(" ")).toContain("-vn -af aresample=async=1:first_pts=0 -ac 1 -ar 16000");
+  });
+
   it("finds the silences within the time limit", async () => {
     silences = "silence_start: 2\nsilence_end: 4.5 | silence_duration: 2.5\n";
     const found = await detectSilences(deps(), { input: source, noiseDb: -35, minDurationSec: 0.6, lengthMs: 100_000 });
@@ -298,6 +330,60 @@ describe("making the edited clip", () => {
     rmSync(output());
     const none = await renderEdit(deps(), input({ captions: { lines: null }, notes: ["Captions were left out: Gemini isn't ready."] }));
     expect(none.result).toMatchObject({ captionsWanted: true, captionsBurned: false, notes: ["Captions were left out: Gemini isn't ready."] });
+  });
+
+  it.each([
+    ["too short to show", { startSec: 1, endSec: 1.25, text: "Hi" }],
+    ["timed past the end", { startSec: 1000, endSec: 2500, text: "Hi" }],
+  ])("does not say nobody speaks when the lines are %s", async (_why, line) => {
+    const made = await renderEdit(deps(), input({ captions: { lines: [line] } }));
+    expect(made.result).toMatchObject({ captionsWanted: true, captionsBurned: false, notes: ["Captions were left out: Gemini couldn't time the speech."] });
+    expect(made.plan.captions).toBeNull();
+  });
+
+  it("finds the length of a clip that doesn't store one", async () => {
+    sourceProbe = { known: false };
+    trackEnds = { v: "10000000", a: "9000000" };
+    outputProbe = { seconds: 9 };
+    const made = await renderEdit(deps(), input());
+    expect(only("length")).toHaveLength(2);
+    expect(made.plan).toMatchObject({ keeps: [{ from: 0, to: 270 }], sourceDurationMs: 10_000 });
+  });
+
+  it("gives up only when reading the whole clip gives no length either", async () => {
+    sourceProbe = { known: false };
+    await failsAndCleansUp("FFmpeg could not tell how long this video's picture is.");
+  });
+
+  it("asks for no length that is stored", async () => {
+    await renderEdit(deps(), input());
+    expect(only("length")).toHaveLength(0);
+  });
+
+  it.each([
+    [{ seconds: 20, soundSeconds: 3 }, 3, ["The sound ends 17.0 s before the picture, so the clip ends there too."]],
+    [{ seconds: 8, soundSeconds: 10 }, 8, ["The picture ends 2.0 s before the sound, so the clip ends there too."]],
+    [{ seconds: 10, soundSeconds: 9 }, 9, []],
+  ])("says when one track ends well before the other", async (from, seconds, notes) => {
+    sourceProbe = from;
+    outputProbe = { seconds };
+    expect((await renderEdit(deps(), input())).result.notes).toEqual(notes);
+  });
+
+  it("passes the shape of the pixels on to the graph", async () => {
+    sourceProbe = { width: 1440, height: 1080, pixels: "4:3" };
+    await renderEdit(deps(), input());
+    expect(argAfter(only("render")[0], "-filter_complex")).toContain("iw*sar");
+  });
+
+  it("makes no clip that would be longer than allowed", async () => {
+    await expect(renderEdit(deps(), input({ maxLengthMs: 9900 }))).rejects.toThrow("The new edit would be 10.0 s long; the longest allowed is 9.9 s.");
+    expect(claimed).toEqual([]);
+    expect(only("render")).toHaveLength(0);
+    // The finished file counts too: it can come out a little longer than planned.
+    outputProbe = { seconds: 10.1 };
+    await expect(renderEdit(deps(), input({ maxLengthMs: 10_000 }))).rejects.toThrow("The new edit would be 10.1 s long");
+    expect(existsSync(part())).toBe(false);
   });
 
   it("draws the watermark from a second input", async () => {

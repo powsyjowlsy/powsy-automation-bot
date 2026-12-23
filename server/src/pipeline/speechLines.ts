@@ -4,7 +4,7 @@ import type { Batch, BotParamsMap, EditResult } from "@powsy/shared";
 import { z } from "zod";
 import type { Db } from "../db/database.js";
 import type { SpeechLine } from "../editing/captions.js";
-import { ffmpegFeatures, NO_TEXT_NOTE } from "../editing/render.js";
+import { ffmpegFeatures, NO_TEXT_NOTE, NO_TIMING_NOTE } from "../editing/render.js";
 import { EngineFailedError, EngineSetupError, callEngine } from "../engines/engineCalls.js";
 import { extractAudio } from "../media/ffmpeg.js";
 import { probeFile } from "../media/probe.js";
@@ -21,7 +21,6 @@ const MAX_LINES = 400;
 
 const LEFT_OUT = "Captions were left out:";
 const NOT_READY_NOTE = "Captions were left out: Gemini isn't ready.";
-const NO_TIMING_NOTE = "Captions were left out: Gemini couldn't time the speech.";
 
 const SpeechLinesSchema = z.array(z.strictObject({ startSec: z.number(), endSec: z.number(), text: z.string() })).max(MAX_LINES);
 

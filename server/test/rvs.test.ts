@@ -90,6 +90,18 @@ describe("what the next edit changes", () => {
     expect(nextChange(short, answer({ startAtSec: 2.9, trim: "off" }), { ...DEFAULT_RVS, minDurationSec: 7 })).toEqual({ trim: "off", startAtMs: 2900, captions: true });
   });
 
+  it("does not undo the cuts that keep a clip within the longest length", () => {
+    const long = edit({ keeps: [{ from: 0, to: 1000 }, { from: 1660, to: 3000 }], sourceDurationMs: 100_000, cutMs: 22_000 }, { durationMs: 78_000 });
+    expect(nextChange(long, answer({ trim: "off" }), DEFAULT_RVS)).toBeNull();
+    // The other wishes still count, and are worked out for the present cuts.
+    expect(nextChange(long, answer({ trim: "off", captions: "off" }), DEFAULT_RVS)).toEqual({ trim: "normal", startAtMs: 0, captions: false });
+    expect(nextChange(long, answer({ trim: "off" }), { ...DEFAULT_RVS, maxDurationSec: 100 })).toMatchObject({ trim: "off" });
+    // With the skipped start gone, the rest is short enough.
+    expect(nextChange(long, answer({ trim: "off", startAtSec: 5 }), { ...DEFAULT_RVS, maxDurationSec: 95 })).toEqual({ trim: "off", startAtMs: 5000, captions: true });
+    // Only the part both tracks cover is ever in the clip.
+    expect(nextChange(edit({ sourceDurationMs: 100_000 }), answer({ trim: "off" }), DEFAULT_RVS)).toMatchObject({ trim: "off" });
+  });
+
   it("drops captions only when they are drawn", () => {
     expect(nextChange(edit(), answer({ captions: "off" }), DEFAULT_RVS)).toEqual({ trim: "normal", startAtMs: 0, captions: false });
     expect(nextChange(edit({ captions: null }, { captionsBurned: false }), answer({ captions: "off" }), DEFAULT_RVS)).toBeNull();

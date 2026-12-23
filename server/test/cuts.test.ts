@@ -1,6 +1,6 @@
 import type { KeepRange } from "@powsy/shared";
 import { describe, expect, it } from "vitest";
-import { editLengthMs, editedToSourceMs, frameCount, parseSilences, planCuts, QUIET_NOTE, sourceToEditedMs, type CutInput, type Silence } from "../src/editing/cuts.js";
+import { editLengthMs, editedToSourceMs, frameCount, parseSilences, planCuts, QUIET_NOTE, quietCuts, sourceToEditedMs, type CutInput, type Silence } from "../src/editing/cuts.js";
 
 const MEASURED: Silence[] = [
   { startSec: 5.0156, endSec: 7.5 },
@@ -158,6 +158,18 @@ describe("moving times between the source and the edited clip", () => {
     expect(editedToSourceMs(keeps, 30, 99_000)).toBeCloseTo(20_000, 6);
     expect(editedToSourceMs([], 30, 1234)).toBe(1234);
     expect(sourceToEditedMs([], 30, 1234)).toBe(1234);
+  });
+});
+
+describe("a plan's quiet cuts", () => {
+  it.each([30, 60] as const)("never count the skipped start, at %i fps", (fps) => {
+    for (let startAtMs = 300; startAtMs <= 5000; startAtMs += 50) {
+      const { keeps, cutCount, cutMs } = plan({ fps, startAtMs, silences: [] });
+      const quiet = quietCuts({
+        version: 1, mode: "edit", width: 1080, height: 1920, fps, trim: "normal", startAtMs, captions: null, keeps, sourceDurationMs: 20_000, cutCount, cutMs, reason: null,
+      });
+      expect(quiet, `start at ${startAtMs} ms`).toEqual({ count: 0, ms: 0 });
+    }
   });
 });
 
