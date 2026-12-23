@@ -9,7 +9,7 @@ import { EngineFailedError, EngineSetupError, callEngine } from "../engines/engi
 import { extractAudio } from "../media/ffmpeg.js";
 import { probeFile } from "../media/probe.js";
 import type { StoredVideo } from "../media/videos.js";
-import { toolPath, type PipelineDeps } from "./stage.js";
+import { toolPath, type PipelineDeps, type StageLog } from "./stage.js";
 import { geminiMediaTimeoutMs, type Understanding } from "./understanding.js";
 
 /*
@@ -78,6 +78,7 @@ export interface SpeechRequest {
   readonly params: BotParamsMap;
   /** May hold the sound when the Loader made no WAV. */
   readonly workDir: string;
+  readonly log: StageLog;
 }
 
 /** `lines` null: they could not be had, for the reason in `notes`. */
@@ -92,7 +93,7 @@ export function captionNotes({ captionsWanted, captionsBurned, notes }: EditResu
 }
 
 /** Null when the video has no sound. Quota, budget and stop requests end the job, as for every AI call. */
-export async function speechFor(deps: PipelineDeps, understanding: Understanding, { video, batch, params, workDir }: SpeechRequest, signal: AbortSignal): Promise<Speech | null> {
+export async function speechFor(deps: PipelineDeps, understanding: Understanding, { video, batch, params, workDir, log }: SpeechRequest, signal: AbortSignal): Promise<Speech | null> {
   const stored = storedSpeechLines(deps.db, video.id);
   if (stored !== null) return { lines: stored, notes: [] };
 
@@ -111,6 +112,8 @@ export async function speechFor(deps: PipelineDeps, understanding: Understanding
     wav = path.join(workDir, "speech.wav");
     await extractAudio(deps.run, ffmpeg, video.storedPath, wav, video.durationMs, signal);
   }
+  // The call can take minutes, so the log says what the editor is waiting for.
+  log("editor", "info", "progress", "Gemini is listening for the caption timing.", video.id);
   try {
     const answer = await callEngine(deps, understanding.callContext("editor", batch, video, params), {
       engine: "antigravity-cli",

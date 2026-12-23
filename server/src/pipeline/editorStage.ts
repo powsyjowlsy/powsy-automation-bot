@@ -92,7 +92,7 @@ export async function makeEdit({ deps, log, understanding }: EditorTools, reques
     const problem = watermarkPath === null ? null : await watermarkProblem(watermarkPath);
     if (problem !== null) throw new MediaError(problem);
     const speech =
-      request.captions === true ? await speechFor(deps, understanding, { video, batch, params, workDir: workFolder(nextAttempt(db, video.id)) }, signal) : request.captions || null;
+      request.captions === true ? await speechFor(deps, understanding, { video, batch, params, workDir: workFolder(nextAttempt(db, video.id)), log }, signal) : request.captions || null;
 
     const { plan, result, outputPath } = await renderEdit(
       { run: deps.run, ffmpeg: await toolPath(deps, "ffmpeg"), ffprobe: await toolPath(deps, "ffprobe"), signal },

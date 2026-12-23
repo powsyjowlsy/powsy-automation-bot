@@ -41,6 +41,7 @@ const callsTo = (bin: string): Call[] => h.calls.filter((c) => c.command === `/b
 const timingCalls = (): Call[] => callsTo("agy").filter(isTimingCall);
 const editorLog = (videoId: string): string[] =>
   eventsAfter(h.db, 0, 500).filter((e) => e.bot === "editor" && e.videoId === videoId && e.kind !== "queued").map((e) => `${e.kind}: ${e.message}`);
+const listeningLines = (): number => eventsAfter(h.db, 0, 500).filter((e) => e.bot === "editor" && e.message === "Gemini is listening for the caption timing.").length;
 
 function probeJson(seconds: number, audio = true): string {
   return JSON.stringify({
@@ -258,6 +259,8 @@ describe("burned captions", () => {
     const batchId = await runBatch(id);
 
     expect(timingCalls()).toHaveLength(1);
+    // The call can take minutes, so the log says what the editor is waiting for.
+    expect(listeningLines()).toBe(1);
     const call = timingCalls()[0];
     expect(call?.cwd).toBe(path.join(h.dataDir, "audio"));
     expect(call?.args[1]).toContain(`Listen to the audio file @${id}.wav.`);
@@ -286,6 +289,7 @@ describe("burned captions", () => {
     h.report = readyReport(false);
     await runBatch(id);
     expect(timingCalls()).toHaveLength(1);
+    expect(listeningLines()).toBe(1);
     expect(editsOf(id).map((e) => e.result?.captionsBurned)).toEqual([true, true]);
   });
 
