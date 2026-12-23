@@ -1,6 +1,6 @@
 import type { KeepRange } from "@powsy/shared";
 import { describe, expect, it } from "vitest";
-import { editLengthMs, editedToSourceMs, frameCount, parseSilences, planCuts, QUIET_NOTE, quietCuts, sourceToEditedMs, type CutInput, type Silence } from "../src/editing/cuts.js";
+import { editedToSourceMs, frameCount, parseSilences, planCuts, QUIET_NOTE, quietCuts, sourceToEditedMs, type CutInput, type Silence } from "../src/editing/cuts.js";
 
 const MEASURED: Silence[] = [
   { startSec: 5.0156, endSec: 7.5 },
@@ -8,7 +8,7 @@ const MEASURED: Silence[] = [
 ];
 
 function plan(over: Partial<CutInput> = {}): ReturnType<typeof planCuts> {
-  return planCuts({ durationMs: 20_000, fps: 30, silences: MEASURED, trim: "normal", minDurationSec: 0.6, startAtMs: 0, ...over });
+  return planCuts({ durationMs: 20_000, soundMs: over.durationMs ?? 20_000, fps: 30, silences: MEASURED, trim: "normal", minDurationSec: 0.6, startAtMs: 0, ...over });
 }
 
 const range = (from: number, to: number): KeepRange => ({ from, to });
@@ -123,7 +123,8 @@ describe("planning cuts", () => {
       });
       const trim = next() < 0.5 ? "normal" : "softer";
       const startAtMs = next() < 0.3 ? Math.floor(next() * 5000) : 0;
-      const out = planCuts({ durationMs, fps, silences, trim, minDurationSec: 0.1 + next(), startAtMs });
+      const soundMs = next() < 0.5 ? durationMs : Math.floor(next() * 1.2 * durationMs);
+      const out = planCuts({ durationMs, soundMs, fps, silences, trim, minDurationSec: 0.1 + next(), startAtMs });
       const total = frameCount(durationMs, fps);
       let end = 0;
       let kept = 0;
@@ -133,6 +134,12 @@ describe("planning cuts", () => {
         expect(k.to).toBeLessThanOrEqual(total);
         end = k.to;
         kept += k.to - k.from;
+      }
+      // Nothing after the end of the sound is ever cut.
+      const soundEnd = Math.ceil((soundMs / 1000) * fps - 1e-6);
+      if (startAtMs === 0 && soundEnd < total) {
+        expect(out.keeps.at(-1)?.to).toBe(total);
+        expect(out.keeps.at(-1)?.from).toBeLessThanOrEqual(soundEnd);
       }
       expect(Math.abs(out.cutMs + (kept * 1000) / fps - durationMs)).toBeLessThanOrEqual(1000 / fps + 0.5);
     }
@@ -173,11 +180,43 @@ describe("a plan's quiet cuts", () => {
   });
 });
 
-describe("tracks of different lengths", () => {
-  it("end the edit where the shorter one ends", () => {
-    expect(editLengthMs(20_000, 19_000)).toBe(19_000);
-    expect(editLengthMs(18_000, 19_000)).toBe(18_000);
-    expect(editLengthMs(20_000, null)).toBe(20_000);
-    expect(plan({ durationMs: editLengthMs(20_000, 13_000), silences: [] }).keeps).toEqual([range(0, 390)]);
+describe("sound that ends before the picture", () => {
+  it("keeps the whole picture", () => {
+    expect(plan({ soundMs: 3000, silences: [] })).toEqual({ keeps: [range(0, 600)], cutCount: 0, cutMs: 0, note: null });
+    expect(plan({ soundMs: null, silences: [] }).keeps).toEqual([range(0, 600)]);
+  });
+
+  it("cuts quiet parts within the sound only", () => {
+    const silences: Silence[] = [
+      { startSec: 1, endSec: 2 },
+      { startSec: 4, endSec: null },
+    ];
+    // 1.1 s is frame 33 and 1.9 s frame 57; 4.1 s is frame 123, and the sound ends at frame 150.
+    expect(plan({ soundMs: 5000, silences })).toEqual({ keeps: [range(0, 33), range(57, 123), range(150, 600)], cutCount: 2, cutMs: 1700, note: null });
+    expect(plan({ soundMs: 5000, silences: [{ startSec: 4, endSec: 5.01 }] }).keeps).toEqual([range(0, 123), range(150, 600)]);
+  });
+
+  it("does not flash a few last frames after a cut", () => {
+    const silences: Silence[] = [{ startSec: 18, endSec: null }];
+    // The sound ends 0.1 s before the picture: the last 0.3 s stay.
+    expect(plan({ soundMs: 19_900, silences }).keeps).toEqual([range(0, 543), range(591, 600)]);
+    // Within one frame both end together, so the quiet end goes.
+    expect(plan({ soundMs: 19_980, silences }).keeps).toEqual([range(0, 543)]);
+  });
+
+  it("judges a mostly quiet clip by its sound", () => {
+    expect(plan({ soundMs: 3000, silences: [{ startSec: 0, endSec: null }] })).toEqual({ keeps: [range(0, 600)], cutCount: 0, cutMs: 0, note: QUIET_NOTE });
+    expect(plan({ soundMs: 3000, silences: [{ startSec: 1, endSec: null }] }).note).toBe(QUIET_NOTE);
+  });
+
+  it("can start past the end of the sound", () => {
+    expect(plan({ soundMs: 3000, silences: [], startAtMs: 5000 }).keeps).toEqual([range(150, 600)]);
+  });
+});
+
+describe("a picture that ends before the sound", () => {
+  it("ends the edit, and a quiet part that runs past it is cut to the end", () => {
+    expect(plan({ durationMs: 13_000, soundMs: 20_000, silences: [] }).keeps).toEqual([range(0, 390)]);
+    expect(plan({ durationMs: 13_000, soundMs: 20_000 }).keeps).toEqual([range(0, 154), range(222, 364)]);
   });
 });

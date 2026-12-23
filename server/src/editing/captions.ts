@@ -30,7 +30,7 @@ function shorten(text: string): string {
 
 export function cleanLines(lines: readonly SpeechLine[], durationSec: number): SpeechLine[] {
   return lines
-    .map((l) => ({ startSec: Math.max(0, l.startSec), endSec: l.endSec, text: l.text.trim() }))
+    .map((l) => ({ startSec: Math.max(0, l.startSec), endSec: Math.min(l.endSec, durationSec), text: l.text.trim() }))
     .filter((l) => l.text !== "" && l.endSec > l.startSec && l.startSec < durationSec)
     .sort((a, b) => a.startSec - b.startSec)
     .slice(0, MAX_LINES)
