@@ -42,7 +42,29 @@ export async function extractAudio(run: Runner, ffmpeg: string, input: string, o
   if (res.exitCode !== 0) throw new MediaError(`FFmpeg could not pull out the audio: ${res.stderr.trim().slice(0, 300)}`);
 }
 
-/** Writes frame_1.jpg ... frame_N.jpg into `outDir` and returns their file names. */
+export interface Frame {
+  readonly name: string;
+  readonly seconds: number;
+}
+
+/** Writes frame_1.jpg ... frame_N.jpg into `outDir`, one for each time, and returns those FFmpeg could take. */
+export async function extractFramesAt(run: Runner, ffmpeg: string, input: string, outDir: string, times: readonly number[], signal?: AbortSignal): Promise<Frame[]> {
+  const frames: Frame[] = [];
+  for (const [i, t] of times.entries()) {
+    const name = `frame_${i + 1}.jpg`;
+    const res = await run(ffmpeg, {
+      args: frameArgs(input, t, path.join(outDir, name)),
+      timeoutMs: 60_000,
+      maxOutputBytes: 256 * 1024,
+      ...(signal ? { signal } : {}),
+    });
+    if (res.exitCode === 0 && !res.timedOut) frames.push({ name, seconds: t });
+  }
+  if (frames.length === 0) throw new MediaError("FFmpeg could not take any still frames from this video.");
+  return frames;
+}
+
+/** Takes `count` evenly spaced frames and returns their file names. */
 export async function extractFrames(
   run: Runner,
   ffmpeg: string,
@@ -52,17 +74,5 @@ export async function extractFrames(
   count: number,
   signal?: AbortSignal,
 ): Promise<string[]> {
-  const names: string[] = [];
-  for (const [i, t] of frameTimes(durationMs, count).entries()) {
-    const name = `frame_${i + 1}.jpg`;
-    const res = await run(ffmpeg, {
-      args: frameArgs(input, t, path.join(outDir, name)),
-      timeoutMs: 60_000,
-      maxOutputBytes: 256 * 1024,
-      ...(signal ? { signal } : {}),
-    });
-    if (res.exitCode === 0 && !res.timedOut) names.push(name);
-  }
-  if (names.length === 0) throw new MediaError("FFmpeg could not take any still frames from this video.");
-  return names;
+  return (await extractFramesAt(run, ffmpeg, input, outDir, frameTimes(durationMs, count), signal)).map((f) => f.name);
 }

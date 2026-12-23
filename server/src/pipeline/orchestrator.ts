@@ -26,7 +26,6 @@ import { EngineSetupError, callEngine, chooseEngine } from "../engines/engineCal
 import { watermarkProblem } from "../editing/watermark.js";
 import { extractAudio } from "../media/ffmpeg.js";
 import { mediaDirs } from "../media/paths.js";
-import { finalEdit, setEditReview } from "../media/edits.js";
 import { MediaError, probeFile } from "../media/probe.js";
 import {
   captionsFor,
@@ -43,14 +42,14 @@ import { batchVideoIds, createBatch, getBatch, setBatchAudit, setBatchProgress }
 import { runEditor } from "./editorStage.js";
 import { occupiedSlots, postsForVideos, upsertPlannedPost, markHanded } from "./posts.js";
 import { enqueueJob, jobsForBatch, videosWithActiveJobs, type Job } from "./queue.js";
+import { runReview } from "./reviewStage.js";
 import { toolPath, type PipelineDeps, type StageLog } from "./stage.js";
 import { Understanding } from "./understanding.js";
 
 /*
  * Runs a batch through the stages loader -> editor -> rvs -> seo -> scheduler ->
  * manager. Each stage is a set of jobs; when the last one ends the next stage is
- * queued (run-all) or the batch waits for Continue (step-by-step). For now the
- * rvs job passes every clip.
+ * queued (run-all) or the batch waits for Continue (step-by-step).
  */
 
 /** A problem the API reports to the user as-is. */
@@ -218,8 +217,7 @@ export class Pipeline {
       case "editor":
         return runEditor({ deps: this.deps, log: this.log, understanding: this.understanding }, this.mustGetVideo(job.videoId), batch, params, signal);
       case "rvs":
-        this.runReview(this.mustGetVideo(job.videoId), batch);
-        return;
+        return runReview({ deps: this.deps, log: this.log, understanding: this.understanding }, { video: this.mustGetVideo(job.videoId), batch, params }, signal);
       case "seo":
         return this.runSeo(this.mustGetVideo(job.videoId), batch, params, signal);
       case "scheduler":
@@ -258,16 +256,6 @@ export class Pipeline {
       }
     }
     this.log("loader", "info", "done", `${video.originalName} is ready for captions.`, video.id);
-  }
-
-  /** Passes the edit without a review. */
-  private runReview(video: StoredVideo, batch: Batch): void {
-    const edit = finalEdit(this.deps.db, video.id, batch.id);
-    if (edit !== null) {
-      const now = this.deps.now();
-      setEditReview(this.deps.db, edit.id, { outcome: "off", engine: null, problems: [], change: null, at: now.toISOString() }, now);
-    }
-    this.log("rvs", "info", "done", "Review is off, so the clip goes on.", video.id);
   }
 
   private async runSeo(video: StoredVideo, batch: Batch, params: BotParamsMap, signal: AbortSignal): Promise<void> {

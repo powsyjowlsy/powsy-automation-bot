@@ -5,10 +5,10 @@ import { Readable } from "node:stream";
 import { DEFAULT_EDITOR, DEFAULT_LOADER, DEFAULT_MANAGER, type EditorParams, type EditPlan } from "@powsy/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eventsAfter } from "../src/db/botLog.js";
+import { quietCuts } from "../src/editing/cuts.js";
 import { createEdit, editsForVideo } from "../src/media/edits.js";
 import { ingestUpload } from "../src/media/upload.js";
 import { getTranscript, getVideo } from "../src/media/videos.js";
-import { quietCuts } from "../src/pipeline/editorStage.js";
 import { jobsForBatch, requeueInterruptedJobs } from "../src/pipeline/queue.js";
 import { SpeechAnswerSchema, storedSpeechLines } from "../src/pipeline/speechLines.js";
 import { Worker } from "../src/pipeline/worker.js";
@@ -113,7 +113,7 @@ describe("the Video Editor's job", () => {
     const before = sha();
     const batchId = await runBatch(id);
 
-    expect(h.pipeline.mustGetBatch(batchId)).toMatchObject({ state: "done", cliCallsUsed: 2 });
+    expect(h.pipeline.mustGetBatch(batchId)).toMatchObject({ state: "done", cliCallsUsed: 3 });
     expect(sha()).toBe(before);
     expect(readdirSync(path.join(h.dataDir, "edited"))).toEqual([`${id}-1.mp4`]);
     expect(editsOf(id)).toMatchObject([
@@ -263,10 +263,11 @@ describe("burned captions", () => {
     expect(call?.args[1]).toContain(`Listen to the audio file @${id}.wav.`);
     expect(h.db.prepare("SELECT bot, engine, video_id FROM cli_calls ORDER BY id").all()).toEqual([
       { bot: "editor", engine: "antigravity-cli", video_id: id },
+      { bot: "rvs", engine: "claude-cli", video_id: id },
       { bot: "seo", engine: "antigravity-cli", video_id: id },
       { bot: "seo", engine: "claude-cli", video_id: id },
     ]);
-    expect(h.pipeline.mustGetBatch(batchId).cliCallsUsed).toBe(3);
+    expect(h.pipeline.mustGetBatch(batchId).cliCallsUsed).toBe(4);
     expect(getTranscript(h.db, id)?.text).toBe(UNDERSTOOD.transcript);
     expect(storedSpeechLines(h.db, id)).toEqual(SPEECH.lines);
 

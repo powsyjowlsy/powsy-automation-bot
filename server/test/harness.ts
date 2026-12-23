@@ -60,6 +60,20 @@ export function agyOk(structured: unknown): RunResult {
 
 export const UNDERSTOOD = { transcript: "Ang ganda ng bamboo toothbrush na ito, ninety nine pesos lang.", language: "tl-en", onScreen: "A person holds up a bamboo toothbrush in a bathroom." };
 
+export const REVIEW_PASS = { verdict: "pass", problems: [], change: { trim: "keep", startAtSec: 0, captions: "keep" } };
+
+/** The prompt of an AI call: Claude reads it from stdin, agy takes it as an argument. */
+export function promptOf(call: Call): string {
+  return (call.command === "/bin/claude" ? call.stdin : call.command === "/bin/agy" ? call.args[1] : undefined) ?? "";
+}
+
+export const isReview = (call: Call): boolean => promptOf(call).startsWith("You review one edited short video");
+
+/** A review answer in the shape the called engine prints. */
+export function reviewOk(call: Call, answer: unknown): RunResult {
+  return call.command === "/bin/claude" ? claudeOk(answer) : agyOk(answer);
+}
+
 export function captionsFor(platforms: readonly string[]): unknown {
   return { posts: platforms.map((platform) => ({ platform, caption: `Sulit na sulit for ${platform}!`, hashtags: ["#bamboo", "Eco Friendly", "#bamboo"] })) };
 }
@@ -78,6 +92,8 @@ export interface Harness {
   ffmpeg: (call: Call) => RunResult | null;
   claude: (call: Call) => RunResult;
   agy: (call: Call) => RunResult;
+  /** Answers RVS Revise's calls to either engine, before `claude` and `agy` are asked. */
+  review: (call: Call) => RunResult;
   readonly cleanup: () => void;
   readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
   readonly findExecutable: (name: string) => Promise<string | null>;
@@ -111,6 +127,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
     ffmpeg: () => null,
     claude: () => claudeOk(captionsFor(["tiktok"])),
     agy: () => agyOk(UNDERSTOOD),
+    review: (call) => reviewOk(call, REVIEW_PASS),
     cleanup: () => {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });
@@ -130,6 +147,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS): Ha
         if (out !== undefined) writeFileSync(out, "fake");
         return Promise.resolve(result());
       }
+      if (isReview(call)) return Promise.resolve(h.review(call));
       if (command === "/bin/claude") return Promise.resolve(h.claude(call));
       if (command === "/bin/agy") return Promise.resolve(h.agy(call));
       return Promise.resolve(result({ exitCode: 127 }));

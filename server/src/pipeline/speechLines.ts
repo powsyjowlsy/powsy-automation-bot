@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import type { Batch, BotParamsMap } from "@powsy/shared";
+import type { Batch, BotParamsMap, EditResult } from "@powsy/shared";
 import { z } from "zod";
 import type { Db } from "../db/database.js";
 import type { SpeechLine } from "../editing/captions.js";
@@ -19,6 +19,7 @@ import { geminiMediaTimeoutMs, type Understanding } from "./understanding.js";
 
 const MAX_LINES = 400;
 
+const LEFT_OUT = "Captions were left out:";
 const NOT_READY_NOTE = "Captions were left out: Gemini isn't ready.";
 const NO_TIMING_NOTE = "Captions were left out: Gemini couldn't time the speech.";
 
@@ -83,6 +84,11 @@ export interface SpeechRequest {
 export interface Speech {
   readonly lines: SpeechLine[] | null;
   readonly notes: readonly string[];
+}
+
+/** What an edit's notes say about captions that were wanted and not drawn. */
+export function captionNotes({ captionsWanted, captionsBurned, notes }: EditResult): string[] {
+  return captionsWanted && !captionsBurned ? notes.filter((n) => n.startsWith(LEFT_OUT)) : [];
 }
 
 /** Null when the video has no sound. Quota, budget and stop requests end the job, as for every AI call. */

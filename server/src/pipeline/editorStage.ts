@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import type { Batch, BotParamsMap, EditPlan, EditTrim } from "@powsy/shared";
+import { quietCuts } from "../editing/cuts.js";
 import { renderEdit } from "../editing/render.js";
 import { watermarkProblem } from "../editing/watermark.js";
 import { QuotaError } from "../engines/engineCalls.js";
@@ -8,7 +9,7 @@ import { createEdit, failEdit, finalEdit, nextAttempt, renderingEdits, setEditRe
 import { mediaDirs } from "../media/paths.js";
 import { MediaError } from "../media/probe.js";
 import type { StoredVideo } from "../media/videos.js";
-import { speechFor } from "./speechLines.js";
+import { speechFor, type Speech } from "./speechLines.js";
 import { toolPath, type PipelineDeps, type StageLog } from "./stage.js";
 import type { Understanding } from "./understanding.js";
 
@@ -27,7 +28,8 @@ export interface EditRequest {
   readonly trim: EditTrim;
   /** Skipped from the start of the source. */
   readonly startAtMs: number;
-  readonly captions: boolean;
+  /** True finds out when each line is spoken; an answer from an earlier edit is used as it is. */
+  readonly captions: boolean | Speech;
   /** Why this is a re-edit; null for a first edit. */
   readonly reason: string | null;
 }
@@ -39,13 +41,6 @@ const count = (n: number, thing: string): string => `${n} ${thing}${n === 1 ? ""
 function clock(ms: number): string {
   const total = Math.round(ms / 1000);
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
-}
-
-/** A plan's cuts, without the start that a re-edit skips on request. */
-export function quietCuts({ startAtMs, fps, keeps, cutCount, cutMs }: EditPlan): { count: number; ms: number } {
-  const startFrame = Math.floor((startAtMs / 1000) * fps);
-  if (startFrame === 0 || keeps[0]?.from !== startFrame) return { count: cutCount, ms: cutMs };
-  return { count: cutCount - 1, ms: cutMs - Math.round((startFrame / fps) * 1000) };
 }
 
 function clipPath(dataDir: string, params: BotParamsMap, videoId: string, attempt: number, ending: ".mp4" | ".part.mp4"): string {
@@ -96,7 +91,8 @@ export async function makeEdit({ deps, log, understanding }: EditorTools, reques
     // Checked before Gemini is asked, so a missing image costs no AI call.
     const problem = watermarkPath === null ? null : await watermarkProblem(watermarkPath);
     if (problem !== null) throw new MediaError(problem);
-    const speech = request.captions ? await speechFor(deps, understanding, { video, batch, params, workDir: workFolder(nextAttempt(db, video.id)) }, signal) : null;
+    const speech =
+      request.captions === true ? await speechFor(deps, understanding, { video, batch, params, workDir: workFolder(nextAttempt(db, video.id)) }, signal) : request.captions || null;
 
     const { plan, result, outputPath } = await renderEdit(
       { run: deps.run, ffmpeg: await toolPath(deps, "ffmpeg"), ffprobe: await toolPath(deps, "ffprobe"), signal },

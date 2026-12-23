@@ -1,4 +1,4 @@
-import type { EditTrim, KeepRange } from "@powsy/shared";
+import type { EditPlan, EditTrim, KeepRange } from "@powsy/shared";
 import { z } from "zod";
 
 /*
@@ -159,6 +159,13 @@ export function planCuts(input: CutInput): CutPlan {
   const removed = gaps(keeps, total);
   const removedFrames = removed.reduce((sum, r) => sum + size(r), 0);
   return { keeps, cutCount: removed.length, cutMs: Math.round((removedFrames * 1000) / fps), note };
+}
+
+/** A plan's cuts, without the start that a re-edit skips on request. */
+export function quietCuts({ startAtMs, fps, keeps, cutCount, cutMs }: EditPlan): { count: number; ms: number } {
+  const startFrame = Math.floor((startAtMs / 1000) * fps);
+  if (startFrame === 0 || keeps[0]?.from !== startFrame) return { count: cutCount, ms: cutMs };
+  return { count: cutCount - 1, ms: cutMs - Math.round((startFrame / fps) * 1000) };
 }
 
 /** With no keeps there is no edit, and both time lines are the same. */

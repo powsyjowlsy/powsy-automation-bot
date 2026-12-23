@@ -21,7 +21,7 @@ import { buildServer } from "../src/server.js";
 import { saveAppSettings } from "../src/settings/appSettings.js";
 import { loadBotSettings, saveBotSettings } from "../src/settings/botSettings.js";
 import { MIGRATIONS, runMigrations } from "../src/db/migrations.js";
-import { UNDERSTOOD, agyOk, captionsFor, claudeOk, createHarness, readyReport, result, type Harness } from "./harness.js";
+import { UNDERSTOOD, agyOk, captionsFor, claudeOk, createHarness, isReview, readyReport, result, type Harness } from "./harness.js";
 
 let h: Harness;
 
@@ -54,7 +54,8 @@ async function drain(): Promise<Batch["state"]> {
   return "done";
 }
 
-const callsTo = (bin: string) => h.calls.filter((c) => c.command === `/bin/${bin}`);
+/** Calls to a program, apart from RVS Revise's review of each clip. */
+const callsTo = (bin: string) => h.calls.filter((c) => c.command === `/bin/${bin}` && !isReview(c));
 
 describe("pipeline", () => {
   it("runs a video end to end: audio, Gemini listening, captions, slots, audit, handoff", async () => {
@@ -64,7 +65,7 @@ describe("pipeline", () => {
     await drain();
 
     const batch = h.pipeline.mustGetBatch(started.id);
-    expect(batch).toMatchObject({ state: "done", stage: "finished", cliCallsUsed: 2 });
+    expect(batch).toMatchObject({ state: "done", stage: "finished", cliCallsUsed: 3 });
     expect(batch.audit?.ok).toBe(true);
 
     const video = getVideo(h.db, id);
@@ -97,17 +98,19 @@ describe("pipeline", () => {
     expect(payload.promptText).toContain(video?.storedPath ?? "missing");
     expect(h.pipeline.markHanded(batch.id)).toBe(2);
     expect(() => h.pipeline.handoff(batch.id)).toThrow(/Nothing is left/);
-    expect(h.db.prepare("SELECT count(*) AS n FROM cli_calls").get()?.["n"]).toBe(2);
-    // The clip is edited; review passes it for now. Each leaves a finished step in the log.
+    expect(h.db.prepare("SELECT count(*) AS n FROM cli_calls").get()?.["n"]).toBe(3);
+    // The clip is edited and reviewed once. Each leaves a finished step in the log.
+    expect(h.calls.filter(isReview)).toHaveLength(1);
     const own = eventsAfter(h.db, 0, 500).filter((e) => e.bot === "editor" || e.bot === "rvs");
     expect(own.map((e) => `${e.bot}:${e.kind}:${e.message}`)).toEqual([
       "editor:queued:Queued.",
       "editor:started:Editing clip.mp4.",
       "editor:done:Edited: 0:13, no cuts.",
       "rvs:queued:Queued.",
-      "rvs:done:Review is off, so the clip goes on.",
+      "rvs:started:Reviewing clip.mp4.",
+      "rvs:done:Review passed.",
     ]);
-    expect(editsForVideo(h.db, id, 20)).toMatchObject([{ batchId: batch.id, attempt: 1, state: "passed", outputPath: path.join(h.dataDir, "edited", `${id}-1.mp4`), plan: { mode: "edit", sourceDurationMs: 12_500 }, review: { outcome: "off" } }]);
+    expect(editsForVideo(h.db, id, 20)).toMatchObject([{ batchId: batch.id, attempt: 1, state: "passed", outputPath: path.join(h.dataDir, "edited", `${id}-1.mp4`), plan: { mode: "edit", sourceDurationMs: 12_500 }, review: { outcome: "passed", engine: "claude-cli" } }]);
   });
 
   it("marks as handed only the posts Hand to Claude lists", async () => {
