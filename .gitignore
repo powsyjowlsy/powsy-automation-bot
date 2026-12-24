@@ -1,6 +1,8 @@
 node_modules/
 dist/
 coverage/
+packaging/out/
+packaging/cache/
 
 # Local app data: database, media, frames. Never commit.
 data/
