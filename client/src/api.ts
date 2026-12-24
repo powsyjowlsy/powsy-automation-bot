@@ -6,6 +6,7 @@ import {
   ClaudeHandoffPayloadSchema,
   ConnectionsReportSchema,
   EngineReportSchema,
+  FontListSchema,
   LogLevelSchema,
   LogSourceSchema,
   PlatformSchema,
@@ -19,6 +20,8 @@ import {
   type Batch,
   type BotId,
   type BotParamsMap,
+  type CaptionFont,
+  type CaptionPreviewRequest,
   type ClaudeHandoffPayload,
   type ConnectionsReport,
   type EngineId,
@@ -199,6 +202,8 @@ export type UploadProgress = (fraction: number) => void;
 /** What a button on an account's card asks the server to do. */
 export type ConnectionAction = "sign-in" | "cancel" | "disconnect" | "switch";
 
+export type FontAction = "download" | "remove";
+
 export function createApi(deps: ApiDeps) {
   let tokenPromise: Promise<string> | null = null;
 
@@ -260,6 +265,25 @@ export function createApi(deps: ApiDeps) {
         body: JSON.stringify(payload),
       });
       return parse(schema, body);
+    });
+  }
+
+  /** For an answer that is a file. Its errors are still JSON. */
+  async function writeForFile(url: string, payload: unknown, signal: AbortSignal): Promise<Blob> {
+    return withToken(async (t) => {
+      try {
+        const res = await deps.fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-powsy-token": t },
+          body: JSON.stringify(payload),
+          signal,
+        });
+        if (!res.ok) throw errorFromBody(res.status, parseJson(await res.text()));
+        return await res.blob();
+      } catch (err) {
+        if (isAbort(err) || err instanceof ApiError) throw err;
+        throw new ApiError(UNREACHABLE_MESSAGE, 0);
+      }
     });
   }
 
@@ -352,6 +376,20 @@ export function createApi(deps: ApiDeps) {
 
     saveAppSettings: (settings: AppSettings): Promise<AppSettings> => {
       return write("PUT", "/api/app-settings", settings, AppSettingsSchema);
+    },
+
+    /** Every font captions can use, with the ones that come with the app first. */
+    fetchFonts: async (signal?: AbortSignal): Promise<CaptionFont[]> => {
+      return (await getJson("/api/fonts", FontListSchema, signal)).fonts;
+    },
+
+    changeFont: async (id: string, action: FontAction): Promise<CaptionFont[]> => {
+      return (await write("POST", `/api/fonts/${encodeURIComponent(id)}/${action}`, {}, FontListSchema)).fonts;
+    },
+
+    /** A short made-up clip with these captions. Asking again ends the request before it. */
+    fetchCaptionPreview: (request: CaptionPreviewRequest, signal: AbortSignal): Promise<Blob> => {
+      return writeForFile("/api/captions/preview", request, signal);
     },
 
     /** One file per call, streamed raw so the browser can report progress. */

@@ -1,0 +1,154 @@
+/* The look of burned-in captions: choices and fonts on the left, the preview beside them. */
+.caption-look {
+  display: grid;
+  grid-template: "choices preview" auto "fonts preview" 1fr / minmax(0, 1fr) 15rem;
+  gap: var(--space-4) var(--space-6);
+  align-items: start;
+}
+
+.caption-choices {
+  grid-area: choices;
+  display: grid;
+  gap: var(--space-4);
+}
+
+.caption-choices .segmented-options {
+  justify-self: start;
+}
+
+.caption-fonts {
+  grid-area: fonts;
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.caption-preview {
+  grid-area: preview;
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: var(--space-2);
+  justify-items: center;
+}
+
+.caption-preview p {
+  margin: 0;
+}
+
+.caption-frame {
+  --shape: 0.5625;
+  width: min(100%, calc(26rem * var(--shape)));
+  aspect-ratio: var(--shape);
+  border-radius: var(--radius-small);
+  background: #20262d;
+  overflow: hidden;
+}
+
+.caption-frame video {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Keeps its line when empty, so the button below stays put. */
+.caption-status {
+  min-height: 1.5em;
+  text-align: center;
+}
+
+.font-grid,
+.font-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.font-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
+}
+
+.font-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  margin-top: var(--space-3);
+}
+
+.font-sample {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-small);
+  background: #20262d;
+}
+
+.font-card,
+.font-row {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+
+.font-card {
+  cursor: pointer;
+}
+
+.font-card:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.font-card:has(input:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.font-card-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 1.75rem;
+  font-weight: 600;
+}
+
+.font-card-name input {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.font-card-name input:focus-visible {
+  outline: none;
+}
+
+.font-row-name {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
+  margin: 0;
+}
+
+.font-load-error {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+@media (max-width: 768px) {
+  .caption-look {
+    grid-template: "choices" auto "preview" auto "fonts" auto / minmax(0, 1fr);
+  }
+
+  .caption-preview {
+    position: static;
+  }
+}

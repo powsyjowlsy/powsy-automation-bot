@@ -1,8 +1,10 @@
 import type { ReactElement } from "react";
+import type { Api } from "../../api";
 import { CheckField, FieldGroup, NumberField, SegmentedField, TextField } from "../fields";
 import type { FormApi } from "../useSettingsForm";
+import { CaptionLook } from "./CaptionLook";
 
-export function EditorForm({ form }: { readonly form: FormApi }): ReactElement {
+export function EditorForm({ form, api }: { readonly form: FormApi; readonly api: Api }): ReactElement {
   return (
     <div className="form-grid">
       <CheckField form={form} path="enabled" label="Edit clips" hint="Off passes clips through unchanged." className="span-2" />
@@ -35,16 +37,7 @@ export function EditorForm({ form }: { readonly form: FormApi }): ReactElement {
       </FieldGroup>
       <FieldGroup form={form} path="burnCaptions" label="Captions on the video" hint="Gemini listens for the timing, which uses one more AI call per video. Without Gemini, clips go on without captions." className="span-2">
         <CheckField form={form} path="burnCaptions.enabled" label="Burn captions into the clip" />
-        <SegmentedField
-          form={form}
-          path="burnCaptions.stylePreset"
-          label="Caption style"
-          options={[
-            { value: "clean", label: "Clean" },
-            { value: "bold", label: "Bold" },
-            { value: "boxed", label: "Boxed" },
-          ]}
-        />
+        {form.valueAt("burnCaptions.enabled") === true && <CaptionLook form={form} api={api} />}
       </FieldGroup>
     </div>
   );
