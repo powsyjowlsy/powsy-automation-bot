@@ -6,6 +6,7 @@ import { claudeSignInDir, defaultRepoRoot, loadConfig, quotaCheckDir, readAppVer
 import { appendLog } from "./db/botLog.js";
 import { openDatabase } from "./db/database.js";
 import { runMigrations } from "./db/migrations.js";
+import { CaptionPreviews } from "./editing/preview.js";
 import { createClaudeStarter } from "./engines/claudeStart.js";
 import { ClaudeUsage } from "./engines/claudeUsage.js";
 import { Connections } from "./engines/connections.js";
@@ -95,11 +96,12 @@ async function main(): Promise<void> {
     // Quick check at startup: no test prompts, so no quota is spent.
     const report = await engines.run({ deep: false });
 
+    const fonts = new FontStore({ builtIn: config.fontsDir, downloaded: path.join(config.dataDir, "fonts") });
     const pipeline = new Pipeline({
       db,
       dataDir: config.dataDir,
       engines,
-      fonts: new FontStore({ builtIn: config.fontsDir, downloaded: path.join(config.dataDir, "fonts") }),
+      fonts,
       run: runProcess,
       findExecutable: find,
       claudeStart,
@@ -143,6 +145,8 @@ async function main(): Promise<void> {
         worker.kick();
       },
       connections,
+      fonts,
+      previews: new CaptionPreviews({ run: runProcess, findExecutable: find, fonts, tempDir: os.tmpdir() }),
     });
 
     const shutdown = (signal: string): void => {

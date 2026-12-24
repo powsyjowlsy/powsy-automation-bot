@@ -34,7 +34,7 @@ export interface FfmpegFeatures {
 
 export const NO_TEXT_NOTE = "Captions were left out: this FFmpeg can't draw text.";
 export const NO_TIMING_NOTE = "Captions were left out: Gemini couldn't time the speech.";
-const NO_FONT_NOTE = "Captions were left out: the app's own caption font is missing or damaged. Install the app again to get it back.";
+export const NO_FONT_NOTE = "Captions were left out: the app's own caption font is missing or damaged. Install the app again to get it back.";
 const NOBODY_SPEAKS_NOTE = "Captions were left out: nobody speaks in this clip.";
 const DISK_FULL = "The disk is full, so the edited clip could not be saved.";
 const MAX_ERROR_CHARS = 300;
@@ -48,7 +48,7 @@ const analyseTimeoutMs = (lengthMs: number): number => Math.min(MAX_ANALYSE_MS, 
 const renderTimeoutMs = (lengthMs: number): number => Math.min(60 * 60_000, 5 * 60_000 + 12 * lengthMs);
 
 /** Runs FFmpeg and returns what it logged. `task` finishes the sentence "FFmpeg could not ...". */
-async function ffmpeg(deps: ToolDeps, task: string, args: readonly string[], timeoutMs: number, cwd?: string): Promise<{ stdout: string; stderr: string }> {
+export async function ffmpeg(deps: ToolDeps, task: string, args: readonly string[], timeoutMs: number, cwd?: string): Promise<{ stdout: string; stderr: string }> {
   const res = await deps.run(deps.ffmpeg, { args, timeoutMs, signal: deps.signal, ...(cwd === undefined ? {} : { cwd }) });
   if (res.aborted || deps.signal.aborted) throw new MediaError("The edit was stopped.");
   if (res.timedOut) throw new MediaError(`FFmpeg took too long to ${task}.`);
