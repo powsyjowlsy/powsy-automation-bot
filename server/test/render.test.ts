@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DEFAULT_EDITOR, type EditPlan, type EditorParams } from "@powsy/shared";
@@ -9,6 +9,8 @@ import { audioArgs } from "../src/media/ffmpeg.js";
 import { mediaDirs } from "../src/media/paths.js";
 import { MediaError, parseProbe, type Runner } from "../src/media/probe.js";
 import type { RunOptions, RunResult } from "../src/proc/run.js";
+import type { CaptionFonts } from "../src/fonts/store.js";
+import { fakeFonts } from "./fakeFonts.js";
 import { result } from "./harness.js";
 
 const FILTERS = [
@@ -85,6 +87,7 @@ const run: Runner = (command: string, options: RunOptions) => {
   if (kind === "filters") return Promise.resolve(result({ stdout: filters }));
   if (kind === "detect") return Promise.resolve(result({ stderr: silences }));
   if (kind === "measure") return Promise.resolve(report(loudness.length > 1 ? (loudness.shift() ?? "-14") : (loudness[0] ?? "-14")));
+  if (options.cwd !== undefined) fontFiles = readdirSync(path.join(options.cwd, "fonts"));
   writeFileSync(last, "clip");
   if (abortDuringRender) {
     controller.abort();
@@ -95,8 +98,11 @@ const run: Runner = (command: string, options: RunOptions) => {
 
 // A new runner for each test, so the list of filters is not remembered from an earlier one.
 let runner: Runner;
+let fonts: CaptionFonts | null;
+/** What the fonts folder held while FFmpeg made the clip. */
+let fontFiles: string[];
 
-const deps = () => ({ run: runner, ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", signal: controller.signal });
+const deps = () => ({ run: runner, ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", fonts: { forCaptions: () => Promise.resolve(fonts) }, signal: controller.signal });
 const output = (): string => path.join(dir, "edited", "v-1.mp4");
 const part = (): string => path.join(dir, "edited", "v-1.part.mp4");
 const workDir = (): string => path.join(dir, "work", "v", "edit-1");
@@ -125,6 +131,8 @@ const only = (kind: Kind): Seen[] => seen.filter((s) => s.kind === kind);
 const argAfter = (s: Seen | undefined, flag: string): string => s?.args[s.args.indexOf(flag) + 1] ?? "";
 
 beforeEach(() => {
+  fonts = fakeFonts();
+  fontFiles = [];
   dir = mkdtempSync(path.join(os.tmpdir(), "powsy-render-"));
   source = path.join(dir, "source.mp4");
   writeFileSync(source, "original");
@@ -308,13 +316,28 @@ describe("making the edited clip", () => {
   const lines = [{ startSec: 1, endSec: 2.5, text: "Sulit ito" }];
 
   it("draws captions from a file in the work folder", async () => {
-    const made = await renderEdit(deps(), input({ captions: { lines } }, { burnCaptions: { enabled: true, stylePreset: "bold" } }));
+    const made = await renderEdit(deps(), input({ captions: { lines } }, { burnCaptions: { ...DEFAULT_EDITOR.burnCaptions, enabled: true, stylePreset: "bold" } }));
     const render = only("render")[0];
     expect(render?.cwd).toBe(workDir());
-    expect(argAfter(render, "-filter_complex")).toContain("ass=captions.ass");
+    expect(argAfter(render, "-filter_complex")).toContain("ass=captions.ass:fontsdir=fonts");
+    expect(fontFiles.sort()).toEqual(["Main.ttf", "Spare.ttf"]);
+    expect(existsSync(path.join(workDir(), "fonts"))).toBe(false);
     expect(readFileSync(path.join(workDir(), "captions.ass"), "utf8")).toContain("Sulit ito");
     expect(made.plan.captions).toBe("bold");
     expect(made.result).toMatchObject({ captionsWanted: true, captionsBurned: true });
+  });
+
+  it("says when another font was used, and leaves captions out when there is none", async () => {
+    fonts = fakeFonts(undefined, "Lato is gone, so Montserrat was used.");
+    const other = await renderEdit(deps(), input({ captions: { lines } }));
+    expect(other.result).toMatchObject({ captionsBurned: true, notes: ["Lato is gone, so Montserrat was used."] });
+
+    rmSync(output());
+    fonts = null;
+    const none = await renderEdit(deps(), input({ captions: { lines } }));
+    expect(none.result).toMatchObject({ captionsWanted: true, captionsBurned: false });
+    expect(none.result.notes[0]).toContain("Captions were left out: the app's own caption font");
+    expect(none.plan.captions).toBeNull();
   });
 
   it("goes on without captions and says why", async () => {

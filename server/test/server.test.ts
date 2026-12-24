@@ -4,7 +4,7 @@ import { DEFAULT_RVS, type EngineReport } from "@powsy/shared";
 import type { Db } from "../src/db/database.js";
 import { TOKEN_HEADER } from "../src/security/localGuard.js";
 import { buildServer } from "../src/server.js";
-import { connectionsFor, createHarness, type Harness } from "./harness.js";
+import { captionParts, connectionsFor, createHarness, type Harness } from "./harness.js";
 
 const PORT = 4317;
 const HOST = `127.0.0.1:${PORT}`;
@@ -46,6 +46,7 @@ beforeEach(async () => {
     now: () => h.clock,
     pipeline: h.pipeline,
     kickWorker: () => undefined,
+    ...captionParts(h),
     connections: connectionsFor(h),
   });
   app.post("/api/test-write", (_req, reply) => reply.send({ ok: true }));

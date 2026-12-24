@@ -72,6 +72,11 @@ describe("parameter validation", () => {
   });
 
   it("needs even pixel sizes and 30 or 60 fps", () => {
+    // Settings from before fonts and animations, and a font that is no longer in the list.
+    const old = { ...DEFAULT_EDITOR, burnCaptions: { enabled: true, stylePreset: "boxed" } };
+    expect(EditorParamsSchema.parse(old).burnCaptions).toEqual({ ...DEFAULT_EDITOR.burnCaptions, enabled: true, stylePreset: "boxed" });
+    expect(EditorParamsSchema.safeParse({ ...old, burnCaptions: { ...old.burnCaptions, font: "gone-font" } }).success).toBe(true);
+    expect(EditorParamsSchema.safeParse({ ...old, burnCaptions: { ...old.burnCaptions, font: "../x" } }).success).toBe(false);
     expect(EditorParamsSchema.safeParse({ ...DEFAULT_EDITOR, resolution: { width: 1081, height: 1920 } }).success).toBe(false);
     expect(EditorParamsSchema.safeParse({ ...DEFAULT_EDITOR, fps: 24 }).success).toBe(false);
     expect(EditorParamsSchema.safeParse({ ...DEFAULT_EDITOR, fps: 60 }).success).toBe(true);

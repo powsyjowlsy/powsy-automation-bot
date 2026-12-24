@@ -180,7 +180,7 @@ export interface Choice<V extends string | number> {
   readonly disabled?: boolean;
 }
 
-/** A radio group drawn as a segmented control; for choices of 4 or fewer. */
+/** A radio group drawn as a segmented control; for a few choices with short names. */
 export function SegmentedField<V extends string | number>({
   form,
   path,

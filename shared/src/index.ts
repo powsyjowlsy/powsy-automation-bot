@@ -9,3 +9,4 @@ export * from "./manager.js";
 export * from "./handoff.js";
 export * from "./batch.js";
 export * from "./edits.js";
+export * from "./fonts.js";

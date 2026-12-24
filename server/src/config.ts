@@ -20,6 +20,8 @@ export interface AppConfig {
   readonly dataDir: string;
   /** Built client UI (Vite output). May not exist in development. */
   readonly clientDistDir: string;
+  /** Caption fonts that come with the app, and the licences of every font it knows. */
+  readonly fontsDir: string;
   readonly maxUploadBytes: number;
 }
 
@@ -60,6 +62,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, repoRoot: string): AppConfig 
     port: POWSY_PORT,
     dataDir: path.resolve(POWSY_DATA_DIR ?? path.join(repoRoot, "data")),
     clientDistDir: path.join(repoRoot, "client", "dist"),
+    fontsDir: path.join(repoRoot, "server", "fonts"),
     maxUploadBytes: POWSY_MAX_UPLOAD_MB * 1024 * 1024,
   };
 }

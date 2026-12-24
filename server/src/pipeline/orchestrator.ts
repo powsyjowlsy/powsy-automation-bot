@@ -39,6 +39,7 @@ import {
   setVideoStatus,
   type StoredVideo,
 } from "../media/videos.js";
+import { RequestError } from "../requestError.js";
 import { loadAppSettings } from "../settings/appSettings.js";
 import { loadAllBotParams, loadBotSettings } from "../settings/botSettings.js";
 import { batchVideoIds, createBatch, getBatch, setBatchAudit, setBatchProgress } from "./batches.js";
@@ -59,12 +60,9 @@ import { Understanding } from "./understanding.js";
  */
 
 /** A problem the API reports to the user as-is. */
-export class PipelineRequestError extends Error {
-  constructor(
-    readonly status: 400 | 404 | 409,
-    message: string,
-  ) {
-    super(message);
+export class PipelineRequestError extends RequestError {
+  constructor(status: 400 | 404 | 409, message: string) {
+    super(status, message);
     this.name = "PipelineRequestError";
   }
 }

@@ -2,7 +2,9 @@ import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { EditorParams, EditPlan, EditResult, EditTrim } from "@powsy/shared";
 import { MediaError, probeFile, type ProbeInfo, type Runner } from "../media/probe.js";
-import { buildAss, cleanLines, mapLines, snapLines, type CaptionLine, type SpeechLine } from "./captions.js";
+import type { CaptionFonts, FontStore } from "../fonts/store.js";
+import { buildAss, type AssInput } from "./ass.js";
+import { cleanLines, mapLines, snapLines, type CaptionLine, type SpeechLine } from "./captions.js";
 import { frameCount, parseSilences, planCuts, type Silence } from "./cuts.js";
 import { audioGraph, detectArgs, HDR_NOTE, isHdr, lengthArgs, measureArgs, renderArgs, videoGraph, type CutGraphInput } from "./graph.js";
 import { clampGain, correctGain, gainChain, isAlmostSilent, loudnessNote, measureFilter, parseLoudness, SILENT_NOTE, type LoudnessTry } from "./loudness.js";
@@ -21,6 +23,7 @@ export interface ToolDeps {
 
 export interface RenderDeps extends ToolDeps {
   readonly ffprobe: string;
+  readonly fonts: Pick<FontStore, "forCaptions">;
 }
 
 export interface FfmpegFeatures {
@@ -31,6 +34,7 @@ export interface FfmpegFeatures {
 
 export const NO_TEXT_NOTE = "Captions were left out: this FFmpeg can't draw text.";
 export const NO_TIMING_NOTE = "Captions were left out: Gemini couldn't time the speech.";
+export const NO_FONT_NOTE = "Captions were left out: the app's own caption font is missing or damaged. Install the app again to get it back.";
 const NOBODY_SPEAKS_NOTE = "Captions were left out: nobody speaks in this clip.";
 const DISK_FULL = "The disk is full, so the edited clip could not be saved.";
 const MAX_ERROR_CHARS = 300;
@@ -44,7 +48,7 @@ const analyseTimeoutMs = (lengthMs: number): number => Math.min(MAX_ANALYSE_MS, 
 const renderTimeoutMs = (lengthMs: number): number => Math.min(60 * 60_000, 5 * 60_000 + 12 * lengthMs);
 
 /** Runs FFmpeg and returns what it logged. `task` finishes the sentence "FFmpeg could not ...". */
-async function ffmpeg(deps: ToolDeps, task: string, args: readonly string[], timeoutMs: number, cwd?: string): Promise<{ stdout: string; stderr: string }> {
+export async function ffmpeg(deps: ToolDeps, task: string, args: readonly string[], timeoutMs: number, cwd?: string): Promise<{ stdout: string; stderr: string }> {
   const res = await deps.run(deps.ffmpeg, { args, timeoutMs, signal: deps.signal, ...(cwd === undefined ? {} : { cwd }) });
   if (res.aborted || deps.signal.aborted) throw new MediaError("The edit was stopped.");
   if (res.timedOut) throw new MediaError(`FFmpeg took too long to ${task}.`);
@@ -170,6 +174,14 @@ const exists = (file: string): Promise<boolean> =>
     },
   );
 
+/** What the `ass` filter reads: captions.ass, and a folder with only the fonts it needs. */
+export async function writeCaptionFiles(folder: string, input: AssInput): Promise<void> {
+  const fontsDir = path.join(folder, "fonts");
+  await mkdir(fontsDir, { recursive: true });
+  for (const { entry, data } of new Set([input.fonts.main, input.fonts.spare])) await writeFile(path.join(fontsDir, entry.file), data);
+  await writeFile(path.join(folder, "captions.ass"), buildAss(input), "utf8");
+}
+
 export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Promise<RenderedEdit> {
   const { source, settings } = input;
   const { resolution, fps, watermarkPath } = settings;
@@ -207,6 +219,7 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
   if (cuts.note !== null) notes.push(cuts.note);
 
   let drawn: CaptionLine[] = [];
+  let fonts: CaptionFonts | null = null;
   let captionsWanted = captions !== null;
   let captionNote: string | null = null;
   if (captions !== null && captions.lines !== null) {
@@ -221,9 +234,13 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
     } else if (!features.ass) {
       drawn = [];
       captionNote = NO_TEXT_NOTE;
+    } else {
+      fonts = await deps.fonts.forCaptions(settings.burnCaptions.font);
+      captionNote = fonts === null ? NO_FONT_NOTE : fonts.note;
+      if (fonts === null) drawn = [];
     }
   }
-  const captionStyle = drawn.length > 0 ? settings.burnCaptions.stylePreset : null;
+  const captionStyle = fonts === null ? null : settings.burnCaptions.stylePreset;
 
   const plan: EditPlan = {
     version: 1,
@@ -274,13 +291,9 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
 
   try {
     await mkdir(path.dirname(output), { recursive: true });
-    if (captionStyle !== null) {
-      await mkdir(workDir, { recursive: true });
-      const ass = buildAss({ width: plan.width, height: plan.height, style: captionStyle, lines: drawn });
-      await writeFile(path.join(workDir, "captions.ass"), ass, "utf8");
-    }
+    if (fonts !== null) await writeCaptionFiles(workDir, { width: plan.width, height: plan.height, look: settings.burnCaptions, fonts, lines: drawn });
     const args = renderArgs({ input: source, watermarkPath, graph, hasAudio, fps, output: partial });
-    // FFmpeg finds captions.ass in the folder it runs in.
+    // FFmpeg finds captions.ass and the fonts in the folder it runs in.
     await ffmpeg(deps, "make the edited clip", args, renderTimeoutMs(fileMs), captionStyle === null ? undefined : workDir);
     const made = await probeFile(deps.run, deps.ffprobe, partial, deps.signal);
     checkClip(made, plan, hasAudio, plannedMs);
@@ -305,5 +318,7 @@ export async function renderEdit(deps: RenderDeps, input: RenderEditInput): Prom
     await rm(partial, { force: true, maxRetries: 3 });
     if (error instanceof Error && "code" in error && error.code === "ENOSPC") throw new MediaError(DISK_FULL);
     throw error;
+  } finally {
+    if (fonts !== null) await rm(path.join(workDir, "fonts"), { recursive: true, force: true, maxRetries: 3 });
   }
 }

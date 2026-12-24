@@ -3,21 +3,25 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { BOT_IDS, BOT_REGISTRY, BotIdSchema, EngineIdSchema, RunBatchRequestSchema, VideoEditSummarySchema, VideoNoteSchema, type ConnectionsReport, type EngineId } from "@powsy/shared";
+import { BOT_IDS, BOT_REGISTRY, BotIdSchema, CaptionPreviewRequestSchema, EngineIdSchema, FontIdSchema, RunBatchRequestSchema, VideoEditSummarySchema, VideoNoteSchema, type ConnectionsReport, type EngineId } from "@powsy/shared";
 import { z } from "zod";
 import { appendLog, recentLogs } from "./db/botLog.js";
 import type { Db } from "./db/database.js";
+import type { CaptionPreviews } from "./editing/preview.js";
 import type { Connections } from "./engines/connections.js";
 import type { EngineMonitor } from "./engines/detect.js";
 import { streamLog, type StreamOptions } from "./events/sse.js";
+import { fontEntry } from "./fonts/catalog.js";
+import type { FontStore } from "./fonts/store.js";
 import { sendClip } from "./media/clipRoute.js";
 import { editSummaries, editsForVideo, toVideoEdit } from "./media/edits.js";
 import { ingestUpload } from "./media/upload.js";
 import type { Runner } from "./media/probe.js";
 import { captionsFor, getTranscript, getVideo, listVideos, setVideoNote } from "./media/videos.js";
 import { listBatches } from "./pipeline/batches.js";
-import { PipelineRequestError, type Pipeline } from "./pipeline/orchestrator.js";
+import type { Pipeline } from "./pipeline/orchestrator.js";
 import { postsForVideos } from "./pipeline/posts.js";
+import { RequestError } from "./requestError.js";
 import { registerLocalGuard } from "./security/localGuard.js";
 import { loadAppSettings, saveAppSettings } from "./settings/appSettings.js";
 import { loadBotSettings, saveBotSettings } from "./settings/botSettings.js";
@@ -41,6 +45,8 @@ export interface ServerDeps {
   readonly kickWorker: () => void;
   /** Signing in and out of Claude and Gemini. */
   readonly connections: Connections;
+  readonly fonts: FontStore;
+  readonly previews: CaptionPreviews;
   readonly sse?: StreamOptions;
 }
 
@@ -53,6 +59,7 @@ const EngineCheckSchema = z.strictObject({ deep: z.boolean().optional() });
 const NoBodySchema = z.strictObject({});
 const EngineParamsSchema = z.object({ engine: EngineIdSchema });
 const BotParamsSchema = z.object({ id: BotIdSchema });
+const FontParamsSchema = z.object({ id: FontIdSchema });
 const IdParamsSchema = z.object({ id: z.string().regex(/^[A-Za-z0-9-]{1,64}$/) });
 const ClipParamsSchema = z.object({ id: IdParamsSchema.shape.id, editId: IdParamsSchema.shape.id });
 /** How many of a video's edits its detail lists. */
@@ -75,7 +82,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   app.setErrorHandler((err, _req, reply: FastifyReply) => {
-    if (err instanceof PipelineRequestError) return reply.code(err.status).send({ error: err.message });
+    if (err instanceof RequestError) {
+      // The page gets the plain words; what the system said goes to the console.
+      if (err.status >= 500) app.log.error(err);
+      return reply.code(err.status).send({ error: err.message });
+    }
     const status = typeof (err as { statusCode?: unknown }).statusCode === "number" ? (err as { statusCode: number }).statusCode : 500;
     if (status < 500) return reply.code(status).send({ error: err instanceof Error ? err.message : "Bad request." });
     app.log.error(err);
@@ -161,6 +172,59 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (!result.ok) return reply.code(400).send({ error: "Some settings are not valid.", issues: result.issues });
     appendLog(deps.db, { bot: "system", level: "info", message: `Affiliate mode is ${result.settings.affiliateMode ? "on" : "off"}.` });
     return result.settings;
+  });
+
+  /* ---------- Caption fonts and preview ---------- */
+
+  app.addHook("preClose", async () => {
+    await Promise.all([deps.fonts.stop(), deps.previews.stop()]);
+  });
+
+  app.get("/api/fonts", () => deps.fonts.list());
+
+  const forFont = async (req: FastifyRequest, reply: FastifyReply, act: (id: string) => void | Promise<void>): Promise<FastifyReply> => {
+    const params = FontParamsSchema.safeParse(req.params);
+    if (!params.success) return reply.code(404).send({ error: "No such font." });
+    const body = NoBodySchema.safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: "The request is not valid.", issues: issuesOf(body.error) });
+    await act(params.data.id);
+    return reply.send(await deps.fonts.list());
+  };
+  const fontLog = (level: "info" | "warn", message: string): void => {
+    appendLog(deps.db, { bot: "editor", level, message });
+  };
+
+  /** The page sends only the font's id. Where the file comes from is fixed in the app. */
+  app.post("/api/fonts/:id/download", (req, reply) =>
+    forFont(req, reply, async (id) => {
+      try {
+        if (await deps.fonts.download(id)) fontLog("info", `Caption font ${fontEntry(id)?.name ?? id} downloaded.`);
+      } catch (error) {
+        if (error instanceof RequestError && error.status >= 500) fontLog("warn", error.message);
+        throw error;
+      }
+    }),
+  );
+
+  app.post("/api/fonts/:id/remove", (req, reply) =>
+    forFont(req, reply, (id) => {
+      if (loadBotSettings(deps.db, "editor").params.burnCaptions.font === id) {
+        throw new RequestError(409, "The saved Editor settings use this font. Pick another one and save first.");
+      }
+      if (deps.fonts.remove(id)) fontLog("info", `Caption font ${fontEntry(id)?.name ?? id} removed.`);
+    }),
+  );
+
+  /** A short made-up clip, drawn by the same code as the captions in finished clips. */
+  app.post("/api/captions/preview", async (req, reply) => {
+    const body = CaptionPreviewRequestSchema.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "The request is not valid.", issues: issuesOf(body.error) });
+    const left = new AbortController();
+    reply.raw.once("close", () => {
+      left.abort();
+    });
+    const clip = await deps.previews.make(body.data, left.signal);
+    return reply.type("video/mp4").header("Cache-Control", "no-store").send(clip);
   });
 
   /* ---------- Videos ---------- */

@@ -318,3 +318,49 @@ describe("uploadVideo", () => {
     expect(tokens).toEqual(["t1", "t2"]);
   });
 });
+
+describe("captions", () => {
+  const request = { look: { stylePreset: "card", size: "large", position: "middle", font: "lato", animation: "slide" }, resolution: { width: 1080, height: 1920 } } as const;
+  const lato = { id: "lato", name: "Lato", sizeBytes: 656_544, builtIn: false, installed: true };
+
+  it("asks for a preview with the token and hands back the file", async () => {
+    const { api, calls } = setup(() => new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "Content-Type": "video/mp4" } }));
+    const signal = new AbortController().signal;
+    const file = await api.fetchCaptionPreview(request, signal);
+    expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([1, 2, 3]);
+    const call = calls.at(-1);
+    expect(call?.url).toBe("/api/captions/preview");
+    expect(call?.init?.method).toBe("POST");
+    expect(call?.init?.signal).toBe(signal);
+    expect(header(call?.init, "x-powsy-token")).toBe("t1");
+    expect(JSON.parse(call?.init?.body as string)).toEqual(request);
+  });
+
+  it("passes on why there is no preview, and tries once more with a new token", async () => {
+    let refused = false;
+    const { api, sessions } = setup(() => {
+      if (!refused) {
+        refused = true;
+        return json(403, TOKEN_REFUSAL);
+      }
+      return json(503, { error: "There is no preview: FFmpeg was not found on this computer." });
+    });
+    await expect(api.fetchCaptionPreview(request, new AbortController().signal)).rejects.toMatchObject({ status: 503, message: "There is no preview: FFmpeg was not found on this computer." });
+    expect(sessions()).toBe(2);
+  });
+
+  it("words a server that cannot be reached, but lets a cancelled preview through as cancelled", async () => {
+    const broken = setup(() => Promise.reject(new TypeError("Failed to fetch")));
+    await expect(broken.api.fetchCaptionPreview(request, new AbortController().signal)).rejects.toMatchObject({ status: 0, message: UNREACHABLE_MESSAGE });
+    const cancelled = setup(() => Promise.reject(new DOMException("Aborted", "AbortError")));
+    await expect(cancelled.api.fetchCaptionPreview(request, new AbortController().signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("lists, downloads and removes fonts", async () => {
+    const { api, calls } = setup(() => json(200, { fonts: [lato] }));
+    expect(await api.fetchFonts()).toEqual([lato]);
+    expect(await api.changeFont("lato", "download")).toEqual([lato]);
+    await api.changeFont("lato", "remove");
+    expect(calls.map((c) => c.url)).toEqual(["/api/fonts", "/api/session", "/api/fonts/lato/download", "/api/fonts/lato/remove"]);
+  });
+});

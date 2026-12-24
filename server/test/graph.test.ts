@@ -61,9 +61,9 @@ describe("picture graph", () => {
 
   it("draws the watermark, then the captions", () => {
     expect(videoGraph({ ...BASE, watermark: true, captions: true })).toBe(
-      `[0:v:0]fps=30:start_time=0,setpts=N/30/TB,${FILL}[m];[1:v]scale=194:-2[w];[m][w]overlay=W-w-54:154,ass=captions.ass,format=yuv420p[v]`,
+      `[0:v:0]fps=30:start_time=0,setpts=N/30/TB,${FILL}[m];[1:v]scale=194:-2[w];[m][w]overlay=W-w-54:154,ass=captions.ass:fontsdir=fonts,format=yuv420p[v]`,
     );
-    expect(videoGraph({ ...BASE, captions: true })).toBe(`[0:v:0]fps=30:start_time=0,setpts=N/30/TB,${FILL},ass=captions.ass,format=yuv420p[v]`);
+    expect(videoGraph({ ...BASE, captions: true })).toBe(`[0:v:0]fps=30:start_time=0,setpts=N/30/TB,${FILL},ass=captions.ass:fontsdir=fonts,format=yuv420p[v]`);
   });
 });
 

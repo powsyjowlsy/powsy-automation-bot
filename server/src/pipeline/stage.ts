@@ -2,6 +2,7 @@ import type { LogLevel, LogSource } from "@powsy/shared";
 import type { StoredKind } from "../db/botLog.js";
 import type { AccountMonitor } from "../engines/detect.js";
 import type { EngineCallDeps } from "../engines/engineCalls.js";
+import type { FontStore } from "../fonts/store.js";
 import { MediaError } from "../media/probe.js";
 
 /* What the code of every stage works with. */
@@ -10,6 +11,8 @@ export interface PipelineDeps extends EngineCallDeps {
   readonly dataDir: string;
   readonly fileExists: (file: string) => Promise<boolean>;
   readonly engines: AccountMonitor;
+  /** The fonts captions can be drawn in. */
+  readonly fonts: Pick<FontStore, "forCaptions">;
 }
 
 /** Writes a Bot log line. `kind` null writes a note: a line that changes no bot's state. */
