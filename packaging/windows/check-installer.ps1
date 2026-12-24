@@ -64,7 +64,8 @@ function Invoke-Program([string]$file, [string[]]$arguments, [int]$seconds) {
     Assert ($process.ExitCode -eq 0) "$file ends with code 0 (it was $($process.ExitCode))"
 }
 
-# Every process that runs a program from the program folder.
+# Every process that runs a program from the program folder. Wrap it in @() where it is used:
+# none at all arrives as nothing, and nothing has no Count.
 function Get-Ours {
     @(Get-CimInstance Win32_Process | Where-Object {
         $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$program\", [StringComparison]::OrdinalIgnoreCase)
@@ -111,7 +112,16 @@ function Open-Powsy {
 
 function Close-Powsy {
     Invoke-Program $launcher @('--quit') 90
-    Assert ((Get-Ours).Count -eq 0) 'nothing of Powsy runs after --quit'
+    Assert (@(Get-Ours).Count -eq 0) 'nothing of Powsy runs after --quit'
+}
+
+# What winget wrote about its last run. The window with the reason can't be read from here.
+function Show-WingetLog {
+    $folder = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir'
+    $log = Get-ChildItem -Path (Join-Path $folder 'WinGet-*.log') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+    if (-not $log) { Write-Host 'winget left no log.'; return }
+    Write-Host "---- $($log.Name) (last 40 lines)"
+    Get-Content -LiteralPath $log.FullName -Tail 40 -Encoding UTF8 | ForEach-Object { Write-Host (Hide-Secrets $_) }
 }
 
 # A real install with winget, the way the button does it. It needs the network and may meet
@@ -130,9 +140,13 @@ function Test-FfmpegInstall($app) {
             Write-Host "::warning::No real install was made: $(($answer.Content | ConvertFrom-Json).error)"
             return
         }
-        $done = Wait-For 'the winget install to end' 360 {
+        # After a failure the window stays open for the person to read, but winget is gone.
+        $seen = @{ Winget = Get-Date }
+        $done = Wait-For 'the winget install to end' 300 {
             $now = (Invoke-RestMethod -Uri "$url/api/tools" -TimeoutSec 30).tools | Where-Object { $_.tool -eq 'ffmpeg' }
-            if ($now.state -eq 'idle') { $now }
+            if ($now.state -eq 'idle') { return $now }
+            if (Get-Process -Name winget -ErrorAction SilentlyContinue) { $seen.Winget = Get-Date }
+            if ($now.state -eq 'installing' -and ((Get-Date) - $seen.Winget).TotalSeconds -gt 20) { throw 'winget ended with a failure, and its window waits for Enter.' }
         }
         if ($done.problem) {
             Write-Host "::warning::winget did not install FFmpeg: $($done.problem)"
@@ -143,8 +157,9 @@ function Test-FfmpegInstall($app) {
                 ForEach-Object { Write-Host "$($_.label): $($_.status). $($_.detail)" }
         }
     } catch {
-        Write-Host "::warning::The winget install could not be checked: $(Hide-Secrets $_.Exception.Message)"
-        # The window waits for an answer for ever. It is the one this check opened.
+        Write-Host "::warning::The winget install did not work here: $(Hide-Secrets $_.Exception.Message)"
+        Show-WingetLog
+        # Nobody here can press Enter or answer. It is the window this check opened.
         Get-CimInstance Win32_Process |
             Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*Gyan.FFmpeg.Essentials*' } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -214,7 +229,7 @@ try {
     $null = Wait-For 'the program folder, Start menu entry and uninstall entry to go' 180 {
         -not (Test-Path -LiteralPath $program) -and -not (Test-Path -LiteralPath $shortcut) -and -not (Test-Path -LiteralPath "HKCU:\$entry")
     }
-    Assert ((Get-Ours).Count -eq 0) 'nothing of Powsy runs after uninstalling'
+    Assert (@(Get-Ours).Count -eq 0) 'nothing of Powsy runs after uninstalling'
     Assert-DataKept $markerHash $size
     # Read with the build machine's Node, as the one that came with Powsy is gone.
     $read = "const {DatabaseSync}=require('node:sqlite');const row=new DatabaseSync(process.argv[1],{readOnly:true}).prepare('SELECT id, message FROM bot_log ORDER BY id LIMIT 1').get();console.log(row.id+' '+row.message)"
