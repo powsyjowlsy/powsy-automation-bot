@@ -56,6 +56,7 @@ let method: string;
 let instead: Map<string, RunResult | Error>;
 /** Commands that wait before they answer. */
 let slow: Map<string, Promise<void>>;
+let run: ReturnType<typeof runFor>;
 /** Every program that was started, and every one that was stopped on request, in order. */
 let started: string[];
 let stopped: string[];
@@ -100,11 +101,14 @@ function usual(line: string): RunResult {
   }
 }
 
-/** Answers like the harness, after the wait in `slow`, and can be stopped while it waits. */
-async function run(command: string, options: RunOptions): Promise<RunResult> {
+/**
+ * Answers like the harness, after the wait in `slow`, and can be stopped while it waits. A check
+ * can outlive its test, so each test has its own, which never writes into the notes of the next.
+ */
+const runFor = (own: { h: Harness; started: string[]; stopped: string[]; slow: Map<string, Promise<void>> }) => async (command: string, options: RunOptions): Promise<RunResult> => {
   const line = `${command} ${options.args.join(" ")}`;
-  started.push(line);
-  const wait = slow.get(line);
+  own.started.push(line);
+  const wait = own.slow.get(line);
   if (wait !== undefined) {
     const { signal } = options;
     const abort = new Promise<"stopped">((resolve) => {
@@ -115,12 +119,12 @@ async function run(command: string, options: RunOptions): Promise<RunResult> {
     if ((await Promise.race([wait, abort])) === "stopped") {
       // A real program is not gone at once either.
       await pause();
-      stopped.push(line);
+      own.stopped.push(line);
       return result({ exitCode: null, aborted: true });
     }
   }
-  return h.run(command, options);
-}
+  return own.h.run(command, options);
+};
 
 const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -229,6 +233,8 @@ beforeEach(async () => {
   slow = new Map();
   started = [];
   stopped = [];
+  const own = { h, started, stopped, slow };
+  run = runFor(own);
   answers = [];
   const answer = (call: { command: string; args: readonly string[] }): RunResult => {
     const line = `${call.command} ${call.args.join(" ")}`;
@@ -243,9 +249,9 @@ beforeEach(async () => {
   monitor = createEngineMonitor(
     { env: {}, platform: process.platform, homeDir: HOME, findExecutable: h.findExecutable, claudeStart: h.claudeStart, run, readTextFile: h.readTextFile, extraUsage: () => usage.extra(), now: () => h.clock },
     (report, accounts, changed) => {
-      h.report = report;
-      logEngineReport(h.db, report);
-      afterEngineCheck(h.db, report, accounts, changed, h.clock);
+      own.h.report = report;
+      logEngineReport(own.h.db, report);
+      afterEngineCheck(own.h.db, report, accounts, changed, own.h.clock);
     },
   );
   h.check = () => monitor.run({ deep: false });
