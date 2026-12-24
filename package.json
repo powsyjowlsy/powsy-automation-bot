@@ -1,9 +1,9 @@
 {
   "name": "powsy-automation-bot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local bots that turn raw videos into edited, captioned and scheduled social posts, using Claude Code on a Claude Pro login.",
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -21,7 +21,9 @@
     "typecheck": "npm run build:shared && npm run typecheck --workspaces",
     "lint": "eslint .",
     "check:media": "npm run build:shared && npm run check:media --workspace server",
-    "test": "npm run build:shared && npm run test --workspaces --if-present",
+    "test": "npm run build:shared && npm run test --workspaces --if-present && npm run test:packaging",
+    "test:packaging": "vitest run --config packaging/vitest.config.mjs",
+    "package:windows": "npm run build && node packaging/build.mjs",
     "check": "npm run typecheck && npm run lint && npm run test"
   },
   "devDependencies": {
@@ -29,6 +31,7 @@
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.76.0"
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
   }
 }
