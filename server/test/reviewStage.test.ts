@@ -385,7 +385,7 @@ describe("a review that is interrupted", () => {
 
   it("leaves no clip waiting for a review when the batch stops before that stage", async () => {
     manager({ maxCliCallsPerBatch: 1 });
-    editor({ burnCaptions: { enabled: true, stylePreset: "clean" } });
+    editor({ burnCaptions: { ...DEFAULT_EDITOR.burnCaptions, enabled: true } });
     let listened = 0;
     h.agy = () => (listened++ === 0 ? agyOk({ heard: true, lines: [{ startSec: 1, endSec: 2, text: "Hello" }] }) : agyOk(UNDERSTOOD));
     const ids = [await load("one.mp4", "bytes-1"), await load("two.mp4", "bytes-2")];
@@ -474,7 +474,7 @@ describe("captions in a re-edit", () => {
   const isTiming = (call: Call): boolean => promptOf(call).includes("short caption lines");
 
   beforeEach(() => {
-    editor({ burnCaptions: { enabled: true, stylePreset: "clean" } });
+    editor({ burnCaptions: { ...DEFAULT_EDITOR.burnCaptions, enabled: true } });
     answers(NO_CUTS, REVIEW_PASS);
   });
 

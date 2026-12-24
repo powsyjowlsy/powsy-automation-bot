@@ -1,6 +1,6 @@
 import { BOT_REGISTRY, type BotId } from "@powsy/shared";
 import { useCallback, useEffect, useRef, useState, type ReactElement, type SubmitEvent } from "react";
-import type { Api } from "../api";
+import { api as defaultApi, type Api } from "../api";
 import { ConfirmButton } from "../components/ConfirmButton";
 import { Modal, useModalClose } from "../components/Modal";
 import { FailIcon, InfoIcon } from "../icons";
@@ -14,7 +14,7 @@ import { SchedulerForm } from "./forms/SchedulerForm";
 import { SeoForm } from "./forms/SeoForm";
 import { focusFirstInvalid, useSettingsForm, type FormApi } from "./useSettingsForm";
 
-const FORMS: Readonly<Record<BotId, (props: { readonly form: FormApi }) => ReactElement>> = {
+const FORMS: Readonly<Record<BotId, (props: { readonly form: FormApi; readonly api: Api }) => ReactElement>> = {
   loader: LoaderForm,
   editor: EditorForm,
   rvs: RvsForm,
@@ -114,7 +114,7 @@ function SettingsBody({
             </div>
           </div>
         )}
-        <Fields form={form} />
+        <Fields form={form} api={api ?? defaultApi} />
       </div>
       <div className="modal-foot">
         <ConfirmButton

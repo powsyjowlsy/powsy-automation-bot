@@ -98,7 +98,7 @@ export async function makeEdit({ deps, log, understanding }: EditorTools, reques
       request.captions === true ? await speechFor(deps, understanding, { video, batch, params, workDir: workFolder(nextAttempt(db, video.id)), log }, signal) : request.captions || null;
 
     const { plan, result, outputPath } = await renderEdit(
-      { run: deps.run, ffmpeg: await toolPath(deps, "ffmpeg"), ffprobe: await toolPath(deps, "ffprobe"), signal },
+      { run: deps.run, ffmpeg: await toolPath(deps, "ffmpeg"), ffprobe: await toolPath(deps, "ffprobe"), fonts: deps.fonts, signal },
       {
         source: video.storedPath,
         settings: params.editor,

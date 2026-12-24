@@ -128,11 +128,21 @@ For each video it makes a new MP4 in `data/edited`. Your original file is never 
 - Cuts quiet parts (by default, stretches under -35 dB that last 0.6 seconds or more). A clip that is mostly quiet is left uncut.
 - Fits the picture to 1080 x 1920 at 30 fps. Wide and square videos keep their whole picture, over a blurred copy of it.
 - Evens out the loudness (by default to -14 LUFS). An almost silent clip is left alone.
-- Optionally adds your watermark image, and draws captions on the video. Captions are off by default; when on, Gemini listens for their timing, which uses one more AI call per video.
+- Optionally adds your watermark image, and draws captions on the video (see below).
 
 Size, frame rate, cuts, loudness, watermark and captions are set in the bot's settings. With editing off, the original file goes on unchanged.
 
 RVS Revise then reviews the clip: Claude looks at still frames, or Gemini watches it, depending on the engine you pick. It can send the clip back to be edited again (up to 2 times by default) with softer or no cuts, a later start or no captions. A clip that still has a problem is reported by the audit, as a warning or, if you choose Block posting, as something to fix first.
+
+### Captions and fonts
+
+Captions are off by default. Turn on **Burn captions into the clip** in the Video Editor's settings to use them. Gemini then listens for the timing, which uses one more AI call per video. It times whole lines, so there are no word-by-word effects.
+
+- Pick a look, text size, position, font and animation (fade, pop or slide up). A short preview shows them on a made-up picture, using your FFmpeg and no AI call.
+- Montserrat, Poppins, Anton, Bebas Neue and Inter come with the app. **More fonts** has 12 more from Google Fonts. A font is only downloaded when you press **Download**, is checked before it is used, and is kept in the `fonts` folder of your data folder.
+- If the font you saved is not on the computer, captions use Montserrat and the app says so.
+
+All 17 fonts are free to use under the SIL Open Font License. The licence texts are in `server/fonts/licences`.
 
 ## How a batch runs
 
@@ -160,6 +170,7 @@ npm run dev                        # builds shared, then the API server with rel
 npm run dev --workspace client     # UI on http://127.0.0.1:5173 (proxies /api)
 npm run check                      # typecheck + lint + tests
 npm run check:media                # editing checks on made-up clips, with your FFmpeg
+npm run check:media -- --only preview   # only the checks with this word in their name
 ```
 
 ## Build the Windows installer

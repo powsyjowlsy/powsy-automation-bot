@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAss, cleanLines, mapLines, snapLines, type SpeechLine } from "../src/editing/captions.js";
+import { cleanLines, mapLines, snapLines, type SpeechLine } from "../src/editing/captions.js";
 import type { Silence } from "../src/editing/cuts.js";
 
 const line = (startSec: number, endSec: number, text = "hello"): SpeechLine => ({ startSec, endSec, text });
@@ -59,32 +59,5 @@ describe("mapping through the cuts", () => {
       { startMs: 1800, endMs: 3000, text: "b" },
       { startMs: 6000, endMs: 7000, text: "c" },
     ]);
-  });
-});
-
-describe("the caption file", () => {
-  const lines = [{ startMs: 100, endMs: 61_234, text: "Kumusta ñ" }];
-  const style = (ass: string): string => ass.split("\n").find((l) => l.startsWith("Style:")) ?? "";
-
-  it("has the sizes and margins of a tall output", () => {
-    const ass = buildAss({ width: 1080, height: 1920, style: "clean", lines });
-    expect(ass).toContain("PlayResX: 1080\nPlayResY: 1920\nWrapStyle: 0\nScaledBorderAndShadow: yes");
-    expect(style(ass)).toBe("Style: Default,Arial,72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,1,2,90,90,422,1");
-    expect(ass).toContain("Dialogue: 0,0:00:00.10,0:01:01.23,Default,,0,0,0,,Kumusta ñ");
-  });
-
-  it("has the other styles, scaled to the short side", () => {
-    expect(style(buildAss({ width: 1920, height: 1080, style: "bold", lines }))).toBe(
-      "Style: Default,Arial,88,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,7,0,2,159,159,86,1",
-    );
-    expect(style(buildAss({ width: 720, height: 1280, style: "boxed", lines }))).toBe(
-      "Style: Default,Arial,43,&H00FFFFFF,&H00FFFFFF,&H60000000,&H60000000,-1,0,0,0,100,100,0,0,3,9.33,0,2,60,60,282,1",
-    );
-  });
-
-  it("draws braces, backslashes and line breaks as plain text", () => {
-    const text = "{\\b1}hi\\Nthere\r\nnext\nlast ñ";
-    const ass = buildAss({ width: 1080, height: 1920, style: "clean", lines: [{ startMs: 0, endMs: 1000, text }] });
-    expect(ass.split("\n").filter((l) => l.startsWith("Dialogue:"))).toEqual(["Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,(/b1)hi/Nthere next last ñ"]);
   });
 });

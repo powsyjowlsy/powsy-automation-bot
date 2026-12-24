@@ -3,18 +3,22 @@ import { access } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { EngineReport } from "@powsy/shared";
-import { claudeSignInDir, quotaCheckDir } from "../src/config.js";
+import { claudeSignInDir, defaultRepoRoot, quotaCheckDir } from "../src/config.js";
 import { openDatabase, type Db } from "../src/db/database.js";
 import { MIGRATIONS, runMigrations, type Migration } from "../src/db/migrations.js";
+import { CaptionPreviews } from "../src/editing/preview.js";
 import { agyConfigPath, agySettingsPath } from "../src/engines/agyConfig.js";
 import { createClaudeStarter, type ClaudeStarter } from "../src/engines/claudeStart.js";
 import { ClaudeUsage } from "../src/engines/claudeUsage.js";
 import { Connections, type ConnectionsDeps } from "../src/engines/connections.js";
 import { usesOwnPlan, type AccountMonitor, type Accounts } from "../src/engines/detect.js";
 import { InstallTools, type InstallToolsDeps } from "../src/engines/installTools.js";
+import type { Fetch } from "../src/fonts/download.js";
+import { FontStore } from "../src/fonts/store.js";
 import { Pipeline } from "../src/pipeline/orchestrator.js";
 import type { InstallWindow, InstallWindowOptions } from "../src/proc/installWindow.js";
 import { childEnv, type RunOptions, type RunResult } from "../src/proc/run.js";
+import { fakeFonts } from "./fakeFonts.js";
 import type { SignInWindow, SignInWindowOptions, WindowEnd } from "../src/proc/signInWindow.js";
 
 /*
@@ -243,6 +247,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS, sto
       db: h.db,
       dataDir,
       engines: h.engines,
+      fonts: { forCaptions: () => Promise.resolve(fakeFonts()) },
       run: h.run,
       findExecutable: h.findExecutable,
       claudeStart: h.claudeStart,
@@ -427,4 +432,10 @@ export function installToolsFor(h: Harness, own: Partial<InstallToolsDeps> = {})
     now: () => h.clock,
     ...own,
   });
+}
+
+/** The caption parts of the server, on the fonts that come with the app and the harness's tools. */
+export function captionParts(h: Harness, fetchFile: Fetch = () => Promise.reject(new Error("This test expects no download."))): { fonts: FontStore; previews: CaptionPreviews } {
+  const fonts = new FontStore({ builtIn: path.join(defaultRepoRoot(), "server", "fonts"), downloaded: path.join(h.dataDir, "fonts") }, fetchFile);
+  return { fonts, previews: new CaptionPreviews({ run: h.run, findExecutable: h.findExecutable, fonts, tempDir: h.dataDir }) };
 }

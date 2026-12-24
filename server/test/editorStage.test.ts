@@ -65,7 +65,7 @@ function editor(over: Partial<EditorParams>): void {
 }
 
 const captionsOn = (): void => {
-  editor({ burnCaptions: { enabled: true, stylePreset: "clean" } });
+  editor({ burnCaptions: { ...DEFAULT_EDITOR.burnCaptions, enabled: true } });
 };
 
 async function load(name = "clip.mp4", bytes = "video-bytes-1"): Promise<string> {
@@ -145,7 +145,7 @@ describe("the Video Editor's job", () => {
   });
 
   it("only records the original when editing is off", async () => {
-    editor({ enabled: false, watermarkPath: path.join(h.dataDir, "gone.png"), burnCaptions: { enabled: true, stylePreset: "clean" } });
+    editor({ enabled: false, watermarkPath: path.join(h.dataDir, "gone.png"), burnCaptions: { ...DEFAULT_EDITOR.burnCaptions, enabled: true } });
     const id = await load();
     await runBatch(id);
     expect(existsSync(path.join(h.dataDir, "edited"))).toBe(false);
@@ -276,8 +276,9 @@ describe("burned captions", () => {
     expect(editsOf(id)).toMatchObject([{ plan: { captions: "clean" }, result: { captionsWanted: true, captionsBurned: true, notes: [] } }]);
     const ass = readFileSync(path.join(h.dataDir, "work", id, "edit-1", "captions.ass"), "utf8");
     // The second line moves forward by the 1.8 s that were cut before it.
-    expect(ass).toContain("0:00:00.50,0:00:02.00,Default,,0,0,0,,Ang ganda ng brush na ito");
-    expect(ass).toContain("0:00:05.20,0:00:07.20,Default,,0,0,0,,Ninety nine pesos lang");
+    const shown = (times: string): string => ass.split("\n").filter((l) => l.startsWith(`Dialogue: 1,${times},`)).map((l) => l.replace(/^.*\}/, "")).join(" ");
+    expect(shown("0:00:00.50,0:00:02.00")).toBe("Ang ganda ng brush na ito");
+    expect(shown("0:00:05.20,0:00:07.20")).toBe("Ninety nine pesos lang");
   });
 
   it("uses the stored lines again in a later batch", async () => {
@@ -442,7 +443,7 @@ describe("the watermark", () => {
   it("is drawn, and fails the video before any AI call when it vanished", async () => {
     const logo = path.join(h.dataDir, "logo.png");
     writeFileSync(logo, "png");
-    editor({ watermarkPath: logo, burnCaptions: { enabled: true, stylePreset: "clean" } });
+    editor({ watermarkPath: logo, burnCaptions: { ...DEFAULT_EDITOR.burnCaptions, enabled: true } });
     gemini(() => agyOk(SPEECH));
     const kept = await load("kept.mp4", "bytes-1");
     await runBatch(kept);

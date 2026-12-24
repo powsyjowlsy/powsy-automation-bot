@@ -6,6 +6,8 @@ export interface ConfirmButtonProps {
   readonly label: string;
   /** Shown after the first press, e.g. "Press again to reset". */
   readonly confirmLabel: string;
+  /** Names the thing for screen readers, where the same button repeats in a list. */
+  readonly subject?: string;
   readonly onConfirm: () => void;
   /** When false the first press acts at once (nothing would be lost). */
   readonly needsConfirm?: boolean;
@@ -19,6 +21,7 @@ export interface ConfirmButtonProps {
 export function ConfirmButton({
   label,
   confirmLabel,
+  subject,
   onConfirm,
   needsConfirm = true,
   className = "button button-danger",
@@ -59,7 +62,10 @@ export function ConfirmButton({
     <>
       <button type="button" className={className} data-armed={armed} onClick={onClick} disabled={disabled || busy} aria-busy={busy}>
         {icon}
-        <span>{armed ? confirmLabel : label}</span>
+        <span>
+          {armed ? confirmLabel : label}
+          {subject !== undefined && <> <span className="visually-hidden">{subject}</span></>}
+        </span>
       </button>
       <span className="visually-hidden" aria-live="polite">
         {armed ? `${confirmLabel}. This resets in 4 seconds.` : ""}

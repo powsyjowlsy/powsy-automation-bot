@@ -57,7 +57,16 @@ const evenPixels = z
   .max(4096)
   .refine((n) => n % 2 === 0, "Must be an even number of pixels.");
 
-export const CaptionStyleSchema = z.enum(["clean", "bold", "boxed"]);
+export const CaptionStyleSchema = z.enum(["clean", "bold", "boxed", "yellow", "card", "soft"]);
+export type CaptionStyle = z.infer<typeof CaptionStyleSchema>;
+export const CaptionSizeSchema = z.enum(["small", "medium", "large"]);
+export type CaptionSize = z.infer<typeof CaptionSizeSchema>;
+export const CaptionPositionSchema = z.enum(["low", "middle"]);
+export type CaptionPosition = z.infer<typeof CaptionPositionSchema>;
+export const CaptionAnimationSchema = z.enum(["none", "fade", "pop", "slide"]);
+export type CaptionAnimation = z.infer<typeof CaptionAnimationSchema>;
+/** Any well-formed id is accepted: a font that is gone must not stop the settings from loading. */
+export const FontIdSchema = z.string().regex(/^[a-z0-9-]{1,40}$/, "Pick a font from the list.");
 
 export const EditorParamsSchema = z.strictObject({
   /** Off means pass-through: the clip goes on unchanged. */
@@ -84,6 +93,11 @@ export const EditorParamsSchema = z.strictObject({
   burnCaptions: z.strictObject({
     enabled: z.boolean(),
     stylePreset: CaptionStyleSchema,
+    // Settings saved before these existed load with the defaults.
+    size: CaptionSizeSchema.default("medium"),
+    position: CaptionPositionSchema.default("low"),
+    font: FontIdSchema.default("montserrat"),
+    animation: CaptionAnimationSchema.default("none"),
   }),
 });
 export type EditorParams = z.infer<typeof EditorParamsSchema>;
@@ -243,7 +257,7 @@ export const DEFAULT_EDITOR: EditorParams = {
   normalizeLoudness: { enabled: true, targetLufs: -14 },
   watermarkPath: null,
   // Off by default: burned captions need a transcript, which needs Gemini (Antigravity CLI).
-  burnCaptions: { enabled: false, stylePreset: "clean" },
+  burnCaptions: { enabled: false, stylePreset: "clean", size: "medium", position: "low", font: "montserrat", animation: "none" },
 };
 
 export const DEFAULT_RVS: RvsParams = {

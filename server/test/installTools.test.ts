@@ -6,7 +6,7 @@ import type { InstallTools } from "../src/engines/installTools.js";
 import type { RunOptions, RunResult } from "../src/proc/run.js";
 import { TOKEN_HEADER } from "../src/security/localGuard.js";
 import { buildServer } from "../src/server.js";
-import { connectionsFor, createHarness, FakeInstallWindows, HOME, installToolsFor, result, type Harness } from "./harness.js";
+import { captionParts, connectionsFor, createHarness, FakeInstallWindows, HOME, installToolsFor, result, type Harness } from "./harness.js";
 
 /*
  * Nothing here starts a program: `windows` only notes what it was asked to open, and
@@ -96,6 +96,7 @@ beforeEach(async () => {
     now: () => h.clock,
     pipeline: h.pipeline,
     kickWorker: () => undefined,
+    ...captionParts(h),
     connections: connectionsFor(h, { engines: monitor }),
     installTools: tools,
   });
