@@ -142,7 +142,7 @@ Captions are off by default. Turn on **Burn captions into the clip** in the Vide
 - Montserrat, Poppins, Anton, Bebas Neue and Inter come with the app. **More fonts** has 12 more from Google Fonts. A font is only downloaded when you press **Download**, is checked before it is used, and is kept in the `fonts` folder of your data folder.
 - If the font you saved is not on the computer, captions use Montserrat and the app says so.
 
-All 17 fonts are free to use under the SIL Open Font License. The licence texts are in `server/fonts/licences`.
+All 17 fonts are free to use under the SIL Open Font License. The licence texts are in `server/fonts/licences`, and those of the five built-in fonts also in the installed `THIRD-PARTY-NOTICES.txt`.
 
 ## How a batch runs
 

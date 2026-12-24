@@ -22,6 +22,13 @@ describe("buildNotices", () => {
     expect(text).not.toContain("\r");
   });
 
+  it("takes the licence text itself when the item names it", () => {
+    const root = folder({ "licences/A-OFL.txt": "Copyright A", "licences/B-OFL.txt": "Copyright B" });
+    const text = buildNotices([{ name: "Caption font A", license: "OFL-1.1", file: path.join(root, "licences", "A-OFL.txt") }], root);
+    expect(text).toContain("Caption font A\nLicence: OFL-1.1\n\nCopyright A");
+    expect(text).not.toContain("Copyright B");
+  });
+
   it("uses a text added by hand when the package has none", () => {
     const root = folder({ "s/index.js": "", "hand/@x__y.txt": "Source: https://example.org\nThe text" });
     expect(buildNotices([{ name: "@x/y", version: "1", license: "MIT", dir: path.join(root, "s") }], path.join(root, "hand"))).toContain("The text");

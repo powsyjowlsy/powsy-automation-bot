@@ -10,7 +10,8 @@ const read = (file) => readFileSync(file, "utf8").replace(/\r\n?/g, "\n").trim()
 /** The name of a hand-added text, for a package that does not ship its own. */
 const handFile = (name) => `${name.replace("/", "__")}.txt`;
 
-function textsOf({ name, dir }, handDir) {
+function textsOf({ name, dir, file: only }, handDir) {
+  if (only !== undefined) return [read(only)];
   const names = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => entry.name)
@@ -22,13 +23,17 @@ function textsOf({ name, dir }, handDir) {
   return [...licences, ...names.filter((file) => NOTICE.test(file)).map((file) => read(path.join(dir, file)))];
 }
 
-/** `items` have name, version, license and the folder they are in. Stops when a text is missing. */
+/**
+ * `items` have name, version (not all have one), license and the folder they are in, or `file`,
+ * the licence text itself. Stops when a text is missing.
+ */
 export function buildNotices(items, handDir) {
   const missing = [];
   const parts = items.map((item) => {
+    const title = [item.name, item.version].filter(Boolean).join(" ");
     const texts = textsOf(item, handDir);
-    if (texts === null) missing.push(`${item.name} ${item.version}`);
-    return [`${item.name} ${item.version}`, `Licence: ${item.license}`, "", (texts ?? []).join("\n\n")].join("\n");
+    if (texts === null) missing.push(title);
+    return [title, `Licence: ${item.license}`, "", (texts ?? []).join("\n\n")].join("\n");
   });
   if (missing.length > 0) {
     throw new Error(`No licence text for: ${missing.join(", ")}.\nAdd it, with where it comes from, as packaging/notices/<name>.txt.`);

@@ -12,7 +12,8 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { builtInFonts, checkFonts, copyFonts } from "./lib/fonts.mjs";
 import { checkIsccVersion, compressedFiles, findIscc, isccArgs } from "./lib/inno.mjs";
 import { NODE_FOLDER, NODE_VERSION, nodeZip, unzipArgs } from "./lib/node.mjs";
 import { runtimePackages } from "./lib/lock.mjs";
@@ -49,8 +50,15 @@ function installLibraries(dir) {
   execFileSync(process.execPath, [npm, ...npmCiArgs()], { cwd: dir, env: npmEnv(process.env), stdio: "inherit" });
 }
 
+/** The app's own list of fonts, from the built server. */
+async function knownFonts() {
+  const list = path.join(ROOT, "server", "dist", "fonts", "catalog.js");
+  if (!existsSync(list)) throw new Error("The server is not built. Run npm run build first.");
+  return (await import(pathToFileURL(list).href)).FONTS;
+}
+
 /** The program folder as the installer puts it on a PC. */
-async function stage(version) {
+async function stage(version, fonts) {
   const zip = await nodeZip(CACHE, { download });
   const tar = path.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe");
   execFileSync(tar, unzipArgs(zip, WORK));
@@ -80,6 +88,9 @@ async function stage(version) {
   }
 
   copyBuilt(path.join(ROOT, "server", "dist"), path.join(app, "server", "dist"), path.join(ROOT, "server", "src"));
+  // Where fontsDir in server/src/config.ts looks. Without these files, captions are left out.
+  const fontsDir = path.join(ROOT, "server", "fonts");
+  copyFonts(fontsDir, path.join(app, "server", "fonts"), fonts);
   const page = path.join(ROOT, "client", "dist");
   if (!existsSync(path.join(page, "index.html"))) throw new Error("The page is not built. Run npm run build first.");
   cpSync(page, path.join(app, "client", "dist"), { recursive: true, filter: (source) => !source.endsWith(".map") });
@@ -93,6 +104,9 @@ async function stage(version) {
   }
   const items = [...libraries.keys()].sort().map((key) => libraries.get(key));
   items.push({ name: "Node.js", version: NODE_VERSION, license: "MIT, with the licences of its parts", dir: node });
+  for (const font of builtInFonts(fonts)) {
+    items.push({ name: `${font.name} (caption font)`, license: "SIL Open Font License 1.1", file: path.join(fontsDir, "licences", font.licence) });
+  }
   writeFileSync(path.join(STAGE, "THIRD-PARTY-NOTICES.txt"), buildNotices(items, path.join(HERE, "notices")));
   copyFileSync(path.join(ROOT, "LICENSE"), path.join(STAGE, "LICENSE"));
 
@@ -115,12 +129,13 @@ async function freePort() {
  * Starts the staged app with the staged Node, from a copy outside the repo so that a missing
  * library is not found in the repo's node_modules.
  */
-async function checkStage() {
+async function checkStage(fonts) {
   const scratch = mkdtempSync(path.join(os.tmpdir(), "powsy-package-check-"));
   let child = null;
   try {
     const copy = path.join(scratch, "program");
     cpSync(STAGE, copy, { recursive: true });
+    checkFonts(path.join(copy, "app", "server", "fonts"), fonts);
     const port = await freePort();
     child = spawn(path.join(copy, "node", "node.exe"), appArgs(path.join(copy, "app", "server", "dist", "index.js")), {
       cwd: scratch,
@@ -152,10 +167,14 @@ async function checkStage() {
     };
     if (!(await get("/")).includes("<div id=\"root\"")) throw new Error("The staged app did not serve the page.");
     if (typeof JSON.parse(await get("/api/session")).token !== "string") throw new Error("The staged app gave no session.");
+    // Asked of the app itself, so that a font in the wrong folder is noticed too.
+    const listed = JSON.parse(await get("/api/fonts")).fonts;
+    const unusable = builtInFonts(fonts).filter(({ id }) => !listed.some((font) => font.id === id && font.builtIn && font.installed));
+    if (unusable.length > 0) throw new Error(`The staged app can't use its caption fonts: ${unusable.map((font) => font.name).join(", ")}.`);
     child.stdin.end();
     const [code] = await Promise.race([ended, delay(WAIT_MS, ["none, it is still running"], { ref: false })]);
     if (code !== 0) throw new Error(`The staged app did not close properly: code ${code}.\n${errors}`);
-    console.log("The staged app starts, serves the page and closes.");
+    console.log("The staged app starts, serves the page, has its caption fonts and closes.");
   } finally {
     // Only the process started above.
     if (child !== null && child.exitCode === null && child.signalCode === null) child.kill();
@@ -179,8 +198,9 @@ async function main() {
   // Both are made anew by every build. The downloads are in packaging/cache.
   for (const dir of [WORK, STAGE]) rmSync(dir, { recursive: true, force: true });
   mkdirSync(WORK, { recursive: true });
-  await stage(version);
-  await checkStage();
+  const fonts = await knownFonts();
+  await stage(version, fonts);
+  await checkStage(fonts);
 
   console.log("Making the installer");
   const args = isccArgs({ version, stageDir: STAGE, outDir: OUT, rootDir: ROOT, script: path.join(HERE, "windows", "powsy.iss") });
