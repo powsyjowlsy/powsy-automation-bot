@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -86,18 +85,8 @@ namespace Powsy
                 using (process)
                 {
                     if (process.Id == self) continue;
-                    try
-                    {
-                        if (string.Equals(Path.GetFullPath(process.MainModule.FileName), wanted, StringComparison.OrdinalIgnoreCase)) return true;
-                    }
-                    catch (Win32Exception)
-                    {
-                        continue; // Someone else's program, which can't be this one.
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        continue; // It ended while being looked at.
-                    }
+                    string running = NativeMethods.FileOf(process.Id);
+                    if (running != null && string.Equals(Path.GetFullPath(running), wanted, StringComparison.OrdinalIgnoreCase)) return true;
                 }
             }
             return false;

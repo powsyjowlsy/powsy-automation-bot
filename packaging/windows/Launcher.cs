@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -444,5 +445,42 @@ namespace Powsy
 
         [DllImport("user32.dll")]
         public static extern bool AllowSetForegroundWindow(int processId);
+
+        /// <summary>
+        /// The file a process runs. Null when it has ended, or is someone else's. Process.MainModule
+        /// can't be used for this: it fails in several ways on a process that is starting or ending.
+        /// </summary>
+        public static string FileOf(int processId)
+        {
+            const uint QueryLimitedInformation = 0x1000;
+            const uint Synchronize = 0x100000;
+            const uint StillRunning = 0x102;
+            IntPtr process = OpenProcess(QueryLimitedInformation | Synchronize, false, processId);
+            if (process == IntPtr.Zero) return null;
+            try
+            {
+                // An ended process stays known for as long as anyone holds on to it.
+                if (WaitForSingleObject(process, 0) != StillRunning) return null;
+                StringBuilder path = new StringBuilder(32768);
+                int length = path.Capacity;
+                return QueryFullProcessImageName(process, 0, path, ref length) ? path.ToString() : null;
+            }
+            finally
+            {
+                CloseHandle(process);
+            }
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref int length);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
     }
 }

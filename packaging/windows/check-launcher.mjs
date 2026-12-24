@@ -186,10 +186,12 @@ const gone = (pid) => until(`process ${pid} ended`, () => !isRunning(pid));
 const checks = {
   async "a start opens the page once, more starts only open it again, --quit ends everything"() {
     const s = await layout("basic", { plan: { delay: 1500 } });
-    const first = s.run();
-    // Two more while it is still starting.
-    const early = [s.run(), s.run()];
-    assert.deepEqual(await Promise.all(early.map((r) => r.done)), [0, 0]);
+    // Three at once. Windows decides which of them is first, and the other two end.
+    const three = [s.run(), s.run(), s.run()];
+    const ended = () => three.filter((r) => r.child.exitCode !== null);
+    await until("two of the three starts ended", () => ended().length === 2);
+    assert.deepEqual(ended().map((r) => r.child.exitCode), [0, 0]);
+    const first = three.find((r) => r.child.exitCode === null);
     await s.opened(1);
     await delay(500);
     assert.deepEqual(s.seen("open "), [`open http://127.0.0.1:${s.port}`]);
@@ -259,6 +261,18 @@ const checks = {
     process.kill(app.pid);
     await gone(app.pid);
     assert.equal(await s.quit(), 0);
+  },
+
+  async "--quit is not disturbed by other Node programs that start and end"() {
+    const s = await layout("others");
+    const end = Date.now() + 6000;
+    const others = async () => {
+      while (Date.now() < end) await promisify(execFile)(process.execPath, ["-e", "0"], { windowsHide: true });
+    };
+    const quits = async () => {
+      while (Date.now() < end) assert.equal(await s.quit(), 0);
+    };
+    await Promise.all([others(), others(), quits()]);
   },
 
   async "an app that does not stop is ended"() {
@@ -405,6 +419,8 @@ const portChecks = {
   },
 };
 
+/** Longer than any check needs, `--quit` with its 75 seconds included. */
+const CHECK_LIMIT = 120_000;
 const failed = [];
 const wanted = process.argv[2] ?? "";
 
@@ -412,7 +428,10 @@ async function check(name, run) {
   if (!name.includes(wanted)) return;
   const from = Date.now();
   try {
-    await run();
+    const tooLong = delay(CHECK_LIMIT, undefined, { ref: false }).then(() => {
+      throw new Error("The check did not end in time.");
+    });
+    await Promise.race([run(), tooLong]);
     console.log(`ok   ${name} (${((Date.now() - from) / 1000).toFixed(1)} s)`);
   } catch (err) {
     failed.push(name);
