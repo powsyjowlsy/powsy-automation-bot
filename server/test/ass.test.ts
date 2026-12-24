@@ -49,7 +49,7 @@ describe("breaking lines", () => {
 describe("the caption file", () => {
   it("draws the outline first and the letters over it, at the same place and time", () => {
     const file = ass();
-    expect(file).toContain("PlayResX: 1080\nPlayResY: 1920\nWrapStyle: 2\nScaledBorderAndShadow: yes");
+    expect(file).toContain("PlayResX: 1080\nPlayResY: 1920\nLayoutResX: 1080\nLayoutResY: 1920\nWrapStyle: 2\nScaledBorderAndShadow: yes");
     expect(file).toContain("Style: Default,Main,92,&H00FFFFFF,");
     // The text ends 422 px above the bottom edge. Its box reaches 65.71 above and 26.29 below the baseline.
     expect(events(file)).toEqual([

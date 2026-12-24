@@ -137,6 +137,11 @@
   margin: 0;
 }
 
+/* "In use" and "Downloading..." say how things stand, so they are not faded. */
+.font-row .button[aria-disabled="true"] {
+  opacity: 1;
+}
+
 .font-load-error {
   display: grid;
   gap: var(--space-2);

@@ -176,6 +176,9 @@ export function buildAss({ width, height, look, fonts, lines }: AssInput): strin
     "ScriptType: v4.00+",
     `PlayResX: ${width}`,
     `PlayResY: ${height}`,
+    // Without these the small preview gets the blur of a full-size clip.
+    `LayoutResX: ${width}`,
+    `LayoutResY: ${height}`,
     // Lines are only broken where this file breaks them.
     "WrapStyle: 2",
     "ScaledBorderAndShadow: yes",

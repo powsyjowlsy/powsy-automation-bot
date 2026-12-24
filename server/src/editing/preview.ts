@@ -20,7 +20,8 @@ const LONGEST_SIDE = 720;
 const TIME_LIMIT_MS = 20_000;
 const KEPT = 12;
 
-const LINES: readonly CaptionLine[] = [
+/** Also drawn on a real clip by `npm run check:media`, which compares the two. */
+export const PREVIEW_LINES: readonly CaptionLine[] = [
   { startMs: 100, endMs: 1000, text: "Ang ganda nito!" },
   // Ends after the preview does, so that the last picture shows a whole caption.
   { startMs: 1100, endMs: 4000, text: "Longer lines wrap like this, kahit may ñ at ₱199." },
@@ -40,11 +41,15 @@ export function previewSize({ width, height }: CaptionPreviewRequest["resolution
   return { width: even(width), height: even(height) };
 }
 
+/** A few flat patches, light and dark, blown up to a soft out-of-focus background. */
+export function previewPicture(width: number, height: number): string {
+  const patches = "color=c=0x6f7f86:s=16x16:r=30,drawbox=0:0:7:9:0xc9b79c:fill,drawbox=9:2:7:6:0x3f5560:fill,drawbox=0:11:16:5:0x8a6f5c:fill,drawbox=4:7:7:6:0xd9d2c5:fill";
+  return `${patches},scale=${width}:${height}:flags=bicubic,setsar=1`;
+}
+
 export function previewArgs(resolution: CaptionPreviewRequest["resolution"], output: string): string[] {
   const { width, height } = previewSize(resolution);
-  // A few flat patches, light and dark, blown up to a soft out-of-focus background.
-  const patches = "color=c=0x6f7f86:s=16x16:r=30,drawbox=0:0:7:9:0xc9b79c:fill,drawbox=9:2:7:6:0x3f5560:fill,drawbox=0:11:16:5:0x8a6f5c:fill,drawbox=4:7:7:6:0xd9d2c5:fill";
-  const picture = `${patches},scale=${width}:${height}:flags=bicubic,setsar=1,ass=captions.ass:fontsdir=fonts,format=yuv420p`;
+  const picture = `${previewPicture(width, height)},ass=captions.ass:fontsdir=fonts,format=yuv420p`;
   return [
     "-nostdin", "-hide_banner", "-nostats", "-y", "-filter_threads", "2",
     "-f", "lavfi", "-i", picture,
@@ -92,7 +97,7 @@ export class CaptionPreviews {
     try {
       if (!(await ffmpegFeatures(run, exe, signal)).ass) throw new RequestError(503, NO_TEXT_NOTE.replace("Captions were left out", "There is no preview"));
       folder = await mkdtemp(path.join(this.deps.tempDir, "powsy-preview-"));
-      await writeCaptionFiles(folder, { width: resolution.width, height: resolution.height, look, fonts, lines: LINES });
+      await writeCaptionFiles(folder, { width: resolution.width, height: resolution.height, look, fonts, lines: PREVIEW_LINES });
       await ffmpeg(deps, "make the caption preview", previewArgs(resolution, "preview.mp4"), TIME_LIMIT_MS, folder);
       const clip = await readFile(path.join(folder, "preview.mp4"));
       this.keep(key, clip);
