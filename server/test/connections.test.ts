@@ -20,7 +20,7 @@ import { SignInWindowError } from "../src/proc/signInWindow.js";
 import { TOKEN_HEADER } from "../src/security/localGuard.js";
 import { buildServer } from "../src/server.js";
 import { saveBotSettings } from "../src/settings/botSettings.js";
-import { APP_VERSION, FakeWindows, HOME, claudeUsage, claudeUsageFor, connectionsFor, createHarness, extraUsage, geminiUsage, result, type Harness } from "./harness.js";
+import { APP_VERSION, FakeWindows, HOME, claudeUsage, claudeUsageFor, connectionsFor, createHarness, extraUsage, geminiUsage, installToolsFor, result, type Harness } from "./harness.js";
 
 /*
  * Nothing here starts a program: `h.run` is a function that answers from `signedIn`, and
@@ -209,6 +209,7 @@ async function serve(): Promise<FastifyInstance> {
       worker.kick();
     },
     connections,
+    installTools: installToolsFor(h),
   });
   await server.ready();
   return server;

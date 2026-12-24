@@ -10,13 +10,15 @@ import { createClaudeStarter } from "./engines/claudeStart.js";
 import { ClaudeUsage } from "./engines/claudeUsage.js";
 import { Connections } from "./engines/connections.js";
 import { createEngineMonitor, usesOwnPlan } from "./engines/detect.js";
+import { InstallTools } from "./engines/installTools.js";
 import { logEngineReport } from "./engines/logReport.js";
 import { afterEngineCheck } from "./pipeline/geminiUse.js";
 import { Pipeline } from "./pipeline/orchestrator.js";
 import { Worker } from "./pipeline/worker.js";
 import { findTool } from "./proc/findTool.js";
+import { findWinget, openInstallWindow } from "./proc/installWindow.js";
 import { EXIT_FAILED, exitCodeFor, exitIfStuck, explainListenError, ignoreLostOutput, isLauncherMode, onInputEnd, readyLine } from "./proc/launcher.js";
-import { runProcess } from "./proc/run.js";
+import { childEnv, runProcess } from "./proc/run.js";
 import { openSignInWindow } from "./proc/signInWindow.js";
 import { onStopRequest } from "./proc/stopSignals.js";
 import { newSessionToken } from "./security/localGuard.js";
@@ -143,6 +145,16 @@ async function main(launched: boolean): Promise<void> {
       now,
     });
 
+    const installTools = new InstallTools({
+      db,
+      engines,
+      env: childEnv(process.env),
+      findExecutable: find,
+      findWinget: () => findWinget({ env: process.env, platform: process.platform }),
+      openWindow: openInstallWindow,
+      now,
+    });
+
     const app = await buildServer({
       port: config.port,
       db,
@@ -159,6 +171,7 @@ async function main(launched: boolean): Promise<void> {
         worker.kick();
       },
       connections,
+      installTools,
     });
 
     const shutdown = (signal: string): void => {
@@ -171,6 +184,7 @@ async function main(launched: boolean): Promise<void> {
         });
       }
       console.log(`\n${signal} received, shutting down.`);
+      installTools.stop();
       // Both are told before either is waited for: a sign-out that waits for the running step
       // must know that the app is closing when that step is cut off.
       Promise.all([worker.stop(), connections.stop()])

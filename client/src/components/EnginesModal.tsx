@@ -1,9 +1,11 @@
 import { ENGINE_IDS, ENGINE_LABELS, type EngineCheck, type EngineReport } from "@powsy/shared";
-import { useEffect, type ReactElement } from "react";
+import { useEffect, useRef, type ReactElement } from "react";
 import { CheckIcon, FailIcon, RefreshIcon, WarnIcon } from "../icons";
 import { formatManila } from "../lib/format";
+import { useKeepFocus } from "../lib/useKeepFocus";
 import { useAppStore } from "../store/useAppStore";
 import { ConnectionCard } from "./ConnectionCard";
+import { InstallTool, useToolStatus } from "./InstallTool";
 import { Modal } from "./Modal";
 
 const STATUS_TEXT: Record<EngineCheck["status"], string> = { ok: "OK", warn: "Warning", fail: "Needs fixing" };
@@ -33,22 +35,39 @@ function EngineList({ report }: { readonly report: EngineReport }): ReactElement
   );
 }
 
+/** How a row says what to do. `installs`: with the install button, or the official page. */
+type Remedy = "fix" | "installs" | "comes-with-ffmpeg";
+
+function CheckRow({ check, remedy }: { readonly check: EngineCheck; readonly remedy: Remedy }): ReactElement {
+  const box = useRef<HTMLLIElement>(null);
+  const label = useRef<HTMLParagraphElement>(null);
+  const installState = useToolStatus("ffmpeg")?.state ?? "idle";
+  const focus = useKeepFocus(box, label, `${remedy}/${installState}`);
+  return (
+    <li ref={box} className="check" {...focus}>
+      <StatusIcon status={check.status} />
+      <div className="check-body">
+        <p ref={label} className="check-label" tabIndex={-1}>
+          {check.label}
+          {!check.required && <span className="muted small"> (optional)</span>}
+          <span className="visually-hidden">: {STATUS_TEXT[check.status]}</span>
+        </p>
+        <p className="check-detail">{check.detail}</p>
+        {remedy === "installs" && <InstallTool tool="ffmpeg" otherwise={check.fix} standsAlone />}
+        {remedy === "comes-with-ffmpeg" && <p className="check-fix">It comes with FFmpeg.</p>}
+        {remedy === "fix" && check.fix !== null && <p className="check-fix">{check.fix}</p>}
+      </div>
+    </li>
+  );
+}
+
 function CheckList({ report }: { readonly report: EngineReport }): ReactElement {
+  // One install brings both programs, so only the first missing one gets the button.
+  const missing = report.checks.filter((c) => (c.id === "ffmpeg" || c.id === "ffprobe") && c.missing === true);
   return (
     <ul className="check-list">
       {report.checks.map((c) => (
-        <li key={c.id} className="check">
-          <StatusIcon status={c.status} />
-          <div className="check-body">
-            <p className="check-label">
-              {c.label}
-              {!c.required && <span className="muted small"> (optional)</span>}
-              <span className="visually-hidden">: {STATUS_TEXT[c.status]}</span>
-            </p>
-            <p className="check-detail">{c.detail}</p>
-            {c.fix !== null && <p className="check-fix">{c.fix}</p>}
-          </div>
-        </li>
+        <CheckRow key={c.id} check={c} remedy={c === missing[0] ? "installs" : missing.includes(c) ? "comes-with-ffmpeg" : "fix"} />
       ))}
     </ul>
   );

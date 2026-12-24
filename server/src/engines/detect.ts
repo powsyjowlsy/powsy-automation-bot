@@ -71,6 +71,9 @@ function check(
   return { id, label, required, status, detail, fix };
 }
 
+/** For a program that was not found. */
+const missing = (...parts: Parameters<typeof check>): EngineCheck => ({ ...check(...parts), missing: true });
+
 /* ---------- API key variables ---------- */
 
 function apiKeyCheck(env: NodeJS.ProcessEnv): EngineCheck {
@@ -95,7 +98,7 @@ function ffmpegFix(platform: NodeJS.Platform): string {
   return platform === "darwin"
     ? "Install FFmpeg with Homebrew (brew install ffmpeg), then press Check again."
     : platform === "win32"
-      ? "Install FFmpeg (winget install Gyan.FFmpeg), then press Check again."
+      ? "Install FFmpeg (winget install Gyan.FFmpeg.Essentials), then press Check again."
       : "Install FFmpeg with your package manager, then press Check again.";
 }
 
@@ -103,7 +106,7 @@ async function toolCheck(deps: DetectDeps, id: "ffmpeg" | "ffprobe"): Promise<En
   const label = id === "ffmpeg" ? "FFmpeg is installed" : "ffprobe is installed";
   const fix = ffmpegFix(deps.platform);
   const exe = await deps.findExecutable(id);
-  if (exe === null) return check(id, label, true, "fail", `${id} was not found on this computer.`, fix);
+  if (exe === null) return missing(id, label, true, "fail", `${id} was not found on this computer.`, fix);
   try {
     const res = await deps.run(exe, { args: ["-version"], timeoutMs: 10_000, maxOutputBytes: SMALL_OUTPUT });
     const firstLine = res.stdout.split(/\r?\n/, 1)[0]?.trim() ?? "";
@@ -196,11 +199,11 @@ async function claudeChecks(deps: DetectDeps): Promise<ClaudeOutcome> {
   if (start === null) {
     const fix =
       deps.platform === "win32"
-        ? `Install Claude Code with the native Windows installer (${CLAUDE_SETUP_URL}). The npm .cmd shim is not supported.`
-        : `Install Claude Code with the native installer (${CLAUDE_SETUP_URL}).`;
+        ? `In AI Engines, install Claude Code from the Claude card, or as ${CLAUDE_SETUP_URL} shows. A copy installed with npm can't be used.`
+        : `In AI Engines, open the official page from the Claude card, or go to ${CLAUDE_SETUP_URL}.`;
     return {
       checks: [
-        check("claude-installed", installedLabel, true, "fail", "claude was not found on this computer.", fix),
+        missing("claude-installed", installedLabel, true, "fail", "claude was not found on this computer.", fix),
         check("claude-login", loginLabel, true, "fail", "Skipped because Claude Code is not installed."),
       ],
       account: { state: "not-installed" },
@@ -317,12 +320,13 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions, billing: 
 
   const exe = await deps.findExecutable("agy");
   if (exe === null) {
-    return untested(
+    const outcome = untested(
       "not-installed",
       "warn",
       "agy was not found on this computer, so Gemini can't take work. Claude does all AI work.",
-      "Optional. Install Antigravity CLI from antigravity.google, then press Sign in to Antigravity in AI Engines.",
+      "Optional. In AI Engines, install Antigravity from the Gemini card, then press Sign in to Antigravity.",
     );
+    return { ...outcome, check: { ...outcome.check, missing: true } };
   }
   const signedOut = untested("not-signed-in", "warn", "Antigravity CLI is installed but not signed in.", "In AI Engines, press Sign in to Antigravity.");
   const mayPrompt = billing.state === "off";

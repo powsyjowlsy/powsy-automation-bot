@@ -10,6 +10,7 @@ import {
   LogSourceSchema,
   PlatformSchema,
   PostStatusSchema,
+  ToolsReportSchema,
   TranscriptSchema,
   VideoAssetSchema,
   VideoEditSchema,
@@ -23,6 +24,8 @@ import {
   type ConnectionsReport,
   type EngineId,
   type EngineReport,
+  type ToolId,
+  type ToolsReport,
 } from "@powsy/shared";
 import { z } from "zod";
 import type { Issue } from "./lib/issues";
@@ -327,6 +330,16 @@ export function createApi(deps: ApiDeps) {
 
     changeConnection: (engine: EngineId, action: ConnectionAction): Promise<ConnectionsReport> => {
       return write("POST", `/api/connections/${engine}/${action}`, {}, ConnectionsReportSchema);
+    },
+
+    /** What can be installed from here, and the install that is going on. Starts no program on the server. */
+    fetchTools: (signal?: AbortSignal): Promise<ToolsReport> => {
+      return getJson("/api/tools", ToolsReportSchema, signal);
+    },
+
+    /** Opens the install window. Answers while the install is still going on. */
+    installTool: (tool: ToolId): Promise<ToolsReport> => {
+      return write("POST", `/api/tools/${tool}/install`, {}, ToolsReportSchema);
     },
 
     /** Resume after a pause. */

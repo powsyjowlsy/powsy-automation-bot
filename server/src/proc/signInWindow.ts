@@ -117,7 +117,7 @@ async function goneWithin(isGone: () => boolean, times: Times): Promise<boolean>
 }
 
 /** A process id is a whole number and nothing else. */
-function toProcessId(text: string): number | null {
+export function toProcessId(text: string): number | null {
   const id = /^\d{1,10}$/.test(text) ? Number(text) : 0;
   return id > 0 ? id : null;
 }
@@ -125,21 +125,36 @@ function toProcessId(text: string): number | null {
 // Windows
 
 /** PowerShell ends a single-quoted text at any of these, so each one is doubled. */
-const powershellQuote = (text: string): string => `'${text.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
+export const powershellQuote = (text: string): string => `'${text.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
+
+/** Where Windows keeps the programs that open a window. */
+export function windowsPrograms(systemRoot: string): { readonly system32: string; readonly conhost: string; readonly powershell: string } {
+  const system32 = path.win32.join(systemRoot, "System32");
+  return {
+    system32,
+    conhost: path.win32.join(system32, "conhost.exe"),
+    powershell: path.win32.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe"),
+  };
+}
 
 /**
- * Starts the tool inside its own console window, prints the window's process id, and waits
- * until the window closes. Asking for the handle keeps the id from being given to another
- * program for as long as this script runs.
+ * Runs a command line inside its own console window, prints the window's process id, and
+ * waits until the window closes. Asking for the handle keeps the id from being given to
+ * another program for as long as this script runs. Without `folder` it starts in the app's.
  */
+export function consoleWindowScript(conhost: string, commandLine: string, folder?: string): string {
+  const where = folder === undefined ? "" : ` -WorkingDirectory ${powershellQuote(folder)}`;
+  return (
+    `$p = Start-Process -FilePath ${powershellQuote(conhost)} -ArgumentList ${powershellQuote(commandLine)}${where} -PassThru; ` +
+    "$null = $p.Handle; [Console]::Out.WriteLine($p.Id); $p.WaitForExit()"
+  );
+}
+
 export function windowsScript(conhost: string, tool: string, args: SignInArgs): string {
   if (tool.includes('"') || conhost.includes('"')) {
     throw new SignInWindowError("The tool can't be started, because its path has a double quote in it.");
   }
-  return (
-    `$p = Start-Process -FilePath ${powershellQuote(conhost)} -ArgumentList ${powershellQuote(`"${tool}" ${args.join(" ")}`)} -PassThru; ` +
-    "$null = $p.Handle; [Console]::Out.WriteLine($p.Id); $p.WaitForExit()"
-  );
+  return consoleWindowScript(conhost, `"${tool}" ${args.join(" ")}`);
 }
 
 /** Longer than any process id. A line that gets this long is not one. */
@@ -172,9 +187,8 @@ export function startLauncher(command: string, args: readonly string[], env: Chi
 }
 
 function openOnWindows({ tool, args, env }: SignInWindowOptions, deps: SignInWindowDeps, times: Times): OpenedWindow {
-  const system32 = path.win32.join(readEnv(env, "SystemRoot") ?? "C:\\Windows", "System32");
-  const script = windowsScript(path.win32.join(system32, "conhost.exe"), tool, args);
-  const powershell = path.win32.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
+  const { system32, conhost, powershell } = windowsPrograms(readEnv(env, "SystemRoot") ?? "C:\\Windows");
+  const script = windowsScript(conhost, tool, args);
   const launcher = deps.startLauncher(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], env);
 
   const id = launcher.firstLine.then((line) => (typeof line === "string" ? (toProcessId(line) ?? cannotOpen()) : cannotOpen(line ?? undefined)));
@@ -349,7 +363,7 @@ function openOnMac({ tool, args, env }: SignInWindowOptions, deps: SignInWindowD
 
 // Both
 
-function isRunning(pid: number): boolean {
+export function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0); // Sends nothing, only asks.
     return true;

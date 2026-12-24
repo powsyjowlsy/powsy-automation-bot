@@ -93,7 +93,7 @@ type Told = Pick<Connection, "state" | "detail" | "fix">;
 const told = (state: ConnectionState, detail: string, fix: string | null = null): Told => ({ state, detail, fix });
 
 const notInstalled = (engine: EngineId): Told =>
-  told("not-installed", `${ACCOUNTS[engine].tool} was not found on this computer.`, "Install it as the setup guide shows, then press Check again.");
+  told("not-installed", `${ACCOUNTS[engine].tool} was not found on this computer.`, "Install it from the official page, then press Check again.");
 
 /** Switching accounts can't change a sign-in that a setting makes, so the setting is named. */
 const WRONG_CLAUDE: Readonly<Record<Exclude<ClaudeMethod, "claude.ai">, readonly [string, string]>> = {

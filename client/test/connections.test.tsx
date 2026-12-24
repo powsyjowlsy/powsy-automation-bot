@@ -79,7 +79,7 @@ afterEach(async () => {
 
 describe("states and buttons", () => {
   const cases: [ConnectionState, string, string[]][] = [
-    ["not-installed", "Not installed", ["How to install"]],
+    ["not-installed", "Not installed", []],
     ["not-signed-in", "Not signed in", ["Sign in to Claude Code"]],
     ["signing-in", "Signing in. Finish in the window that opened.", ["Cancel"]],
     ["waiting-to-disconnect", "Waiting for the current step to finish", []],
@@ -103,13 +103,6 @@ describe("states and buttons", () => {
     await show(<ConnectionCard engine="antigravity-cli" />);
     expect(screen.getByRole("button", { name: "Sign in to Antigravity" })).toBeTruthy();
     expect(screen.getByText("Do this.")).toBeTruthy();
-  });
-
-  it("opens the setup guide from How to install", async () => {
-    server.report = makeReport({ state: "not-installed" });
-    await show(<ConnectionCard engine="claude-cli" />);
-    await press("How to install");
-    expect(appStore.getState().openModal).toEqual({ kind: "setup" });
   });
 
   it.each([

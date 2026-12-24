@@ -100,6 +100,7 @@
 
 .check-fix {
   margin-top: var(--space-1);
+  overflow-wrap: anywhere;
 }
 
 .engine-list {

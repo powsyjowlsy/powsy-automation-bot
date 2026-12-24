@@ -24,7 +24,7 @@ Powsy is an independent app. Anthropic and Google did not make or approve it.
 | Tool | Notes |
 | --- | --- |
 | Node.js 22.13 or newer (LTS). No C++ build tools needed | https://nodejs.org |
-| FFmpeg and ffprobe on your PATH | macOS: `brew install ffmpeg`. Windows: `winget install Gyan.FFmpeg` |
+| FFmpeg and ffprobe on your PATH | macOS: `brew install ffmpeg`. Windows: `winget install Gyan.FFmpeg.Essentials` |
 | Claude Code | Use the native installer: https://code.claude.com/docs/en/setup. On Windows the app needs `claude.exe`; the npm `.cmd` shim is not supported. Keep **Usage credits** (also called extra usage) off at https://claude.ai/settings/usage: the app won't call Claude while they are on, and says so when it can't check |
 | Antigravity CLI (optional) | Install from https://antigravity.google/docs/cli/install. Once signed in, Gemini is used straight away: its first real call is the test, and if it fails Claude takes over until you fix it and press **Check again**. Keep **Use AI Credits** off in Antigravity's settings: the app won't call agy unless `~/.gemini/config/config.json` says it is off |
 | Claude in Chrome extension | Needed for posting |

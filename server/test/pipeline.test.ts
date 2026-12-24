@@ -21,7 +21,7 @@ import { buildServer } from "../src/server.js";
 import { saveAppSettings } from "../src/settings/appSettings.js";
 import { loadBotSettings, saveBotSettings } from "../src/settings/botSettings.js";
 import { MIGRATIONS, runMigrations } from "../src/db/migrations.js";
-import { UNDERSTOOD, agyOk, captionsFor, claudeOk, connectionsFor, createHarness, isReview, readyReport, result, type Harness } from "./harness.js";
+import { UNDERSTOOD, agyOk, captionsFor, claudeOk, connectionsFor, createHarness, installToolsFor, isReview, readyReport, result, type Harness } from "./harness.js";
 
 let h: Harness;
 
@@ -359,6 +359,7 @@ describe("routes", () => {
       pipeline: h.pipeline,
       kickWorker: () => undefined,
       connections: connectionsFor(h),
+      installTools: installToolsFor(h),
       sse: { pollMs: 50, heartbeatMs: 60_000, replay: 2 },
     });
     await app.ready();
