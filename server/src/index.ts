@@ -11,13 +11,16 @@ import { createClaudeStarter } from "./engines/claudeStart.js";
 import { ClaudeUsage } from "./engines/claudeUsage.js";
 import { Connections } from "./engines/connections.js";
 import { createEngineMonitor, usesOwnPlan } from "./engines/detect.js";
+import { InstallTools } from "./engines/installTools.js";
 import { logEngineReport } from "./engines/logReport.js";
 import { FontStore } from "./fonts/store.js";
 import { afterEngineCheck } from "./pipeline/geminiUse.js";
 import { Pipeline } from "./pipeline/orchestrator.js";
 import { Worker } from "./pipeline/worker.js";
 import { findTool } from "./proc/findTool.js";
-import { runProcess } from "./proc/run.js";
+import { findWinget, openInstallWindow } from "./proc/installWindow.js";
+import { EXIT_FAILED, exitCodeFor, exitIfStuck, explainListenError, ignoreLostOutput, isLauncherMode, onInputEnd, readyLine } from "./proc/launcher.js";
+import { childEnv, runProcess } from "./proc/run.js";
 import { openSignInWindow } from "./proc/signInWindow.js";
 import { onStopRequest } from "./proc/stopSignals.js";
 import { newSessionToken } from "./security/localGuard.js";
@@ -41,19 +44,36 @@ async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   }
 }
 
-async function main(): Promise<void> {
+/** `launched`: started by the small program with the icon, and not from a terminal. */
+async function main(launched: boolean): Promise<void> {
   const repoRoot = defaultRepoRoot();
-  const config = loadConfig(process.env, repoRoot);
+  const config = loadConfig(process.env, repoRoot, launched);
   const appVersion = readAppVersion(repoRoot);
   const db = openDatabase(path.join(config.dataDir, "powsy.sqlite"));
 
   let closing = false;
+  /** Asked again after a wait, because the app can start closing at any time. */
+  const isClosing = (): boolean => closing;
   let dbClosed = false;
   const closeDb = (): void => {
     if (dbClosed) return;
     dbClosed = true;
     db.close();
   };
+
+  /** Ends the first check of the tools when the app is closed during it. */
+  const starting = new AbortController();
+  /** For the launcher. While the app starts there is nothing to wait for; later this is the usual shutdown. */
+  let stop = (): void => {
+    starting.abort();
+    closeDb();
+    process.exit(0);
+  };
+  if (launched) {
+    onInputEnd(process.stdin, () => {
+      stop();
+    });
+  }
 
   try {
     const applied = runMigrations(db);
@@ -83,7 +103,7 @@ async function main(): Promise<void> {
         homeDir,
         findExecutable: find,
         claudeStart,
-        run: runProcess,
+        run: (command, options) => runProcess(command, { signal: starting.signal, ...options }),
         readTextFile,
         extraUsage: () => claudeUsage.extra(),
       },
@@ -129,6 +149,16 @@ async function main(): Promise<void> {
       now,
     });
 
+    const installTools = new InstallTools({
+      db,
+      engines,
+      env: childEnv(process.env),
+      findExecutable: find,
+      findWinget: () => findWinget({ env: process.env, platform: process.platform }),
+      openWindow: openInstallWindow,
+      now,
+    });
+
     const app = await buildServer({
       port: config.port,
       db,
@@ -145,6 +175,7 @@ async function main(): Promise<void> {
         worker.kick();
       },
       connections,
+      installTools,
       fonts,
       previews: new CaptionPreviews({ run: runProcess, findExecutable: find, fonts, tempDir: os.tmpdir() }),
     });
@@ -152,7 +183,14 @@ async function main(): Promise<void> {
     const shutdown = (signal: string): void => {
       if (closing) return;
       closing = true;
+      if (launched) {
+        exitIfStuck(() => {
+          console.error("Powsy did not close in time, so it was ended.");
+          process.exit(EXIT_FAILED);
+        });
+      }
       console.log(`\n${signal} received, shutting down.`);
+      installTools.stop();
       // Both are told before either is waited for: a sign-out that waits for the running step
       // must know that the app is closing when that step is cut off.
       Promise.all([worker.stop(), connections.stop()])
@@ -166,18 +204,33 @@ async function main(): Promise<void> {
         });
     };
     onStopRequest(process, shutdown);
+    stop = () => {
+      shutdown("Request to quit");
+    };
 
-    await app.listen({ host: config.host, port: config.port });
+    try {
+      await app.listen({ host: config.host, port: config.port });
+    } catch (err) {
+      throw launched ? explainListenError(err, config.port) : err;
+    }
+    if (isClosing()) return; // It was closed at that very moment. The shutdown does the rest.
     worker.start();
     console.log(`${APP_NAME} is running at http://${config.host}:${config.port}`);
     if (!report.ready) console.warn("Some engine checks failed. Open the page above to see how to fix them.");
+    if (launched) console.log(readyLine(config.host, config.port));
   } catch (err) {
+    if (isClosing()) return; // Closing got in the way of the start. The shutdown does the rest.
     closeDb();
     throw err;
   }
 }
 
-main().catch((err: unknown) => {
+const launched = isLauncherMode(process.argv.slice(2));
+if (launched) ignoreLostOutput([process.stdout, process.stderr]);
+
+main(launched).catch((err: unknown) => {
   console.error(err instanceof Error ? err.message : err);
+  // The open input would keep a failed app running, where nobody sees it.
+  if (launched) process.exit(exitCodeFor(err));
   process.exitCode = 1;
 });

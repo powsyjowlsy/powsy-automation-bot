@@ -1,8 +1,84 @@
 # Powsy Automation Bot
 
-A local app that turns raw videos into edited, captioned and scheduled social posts. Seven bots do the work: Loader, Video Editor, RVS Revise, SEO Caption, Scheduler, Bot Manager and Posting.
+Powsy is a free app that turns your short videos into edited, captioned and scheduled social posts. It runs on your own PC, and seven bots do the work: Loader, Video Editor, RVS Revise, SEO Caption, Scheduler, Bot Manager and Posting. The last step, uploading, is done by Claude in Chrome.
 
-It runs on your own computer (Windows or macOS) and uses no paid API keys, only:
+The first part of this page is for using Powsy. The part for developers starts at [For developers](#for-developers).
+
+> Status: prototype. There is no public download of the installer yet. On a Mac, Powsy only runs from the source code.
+
+## What you need
+
+- A Windows 10 or 11 PC (64-bit).
+- A paid Claude plan. Claude does the reviewing and writes the captions.
+- Optional: a Google AI plan. With it, Gemini watches and hears your videos, so the captions can use what is said (Taglish included). Without it, Claude looks at still pictures from the video and hears nothing.
+- Google Chrome with the Claude in Chrome extension, for posting.
+- An internet connection.
+
+You pay Anthropic and Google directly. Powsy is free, and its work uses up the quota of your plans. Powsy is an independent app: Anthropic and Google did not make or approve it. See [LICENSE](LICENSE) for what you may do with it.
+
+You do not need to install Node.js. Powsy brings its own.
+
+## Install
+
+1. Open `Powsy-Setup-<version>.exe`.
+2. Accept the licence and click through. It installs for you only and does not ask for an administrator password. You can tick the box for a desktop icon.
+3. Leave **Open Powsy** ticked on the last page.
+
+Windows shows a warning on a downloaded copy because the installer isn't signed. A PC with Smart App Control turned on will block it, and Powsy can't be installed there.
+
+## Open it
+
+Start **Powsy Automation Bot** from the Start menu. Powsy starts and shows its page in your browser. The first start can take a little longer.
+
+While Powsy runs, it has a small icon by the clock. If you don't see it, press the arrow next to the clock. Right-click the icon for:
+
+- **Open Powsy**: shows the page again. Double-clicking the icon does the same.
+- **Show log**: opens a text file of what Powsy did, useful when something goes wrong.
+- **Quit**: stops Powsy.
+
+Closing the browser tab does not stop Powsy. Use **Quit**. Work that was running when you quit goes on the next time you open Powsy. Work that was paused, or waiting for you to press **Continue**, stays that way. A video that was still uploading has to be added again.
+
+## Set up and sign in
+
+Open **AI Engines** in Powsy. It shows what is missing.
+
+1. For each tool that is missing, press its button: **Install Claude Code**, **Install FFmpeg** and, if you have a Google AI plan, **Install Antigravity**. FFmpeg is the program that edits the videos. A window opens for each install; read and answer its questions yourself. If your PC can't install it this way, there is a link to the official page instead of a button.
+2. Press **Sign in to Claude Code** (and **Sign in to Antigravity** for Gemini). The maker's own sign-in opens. Powsy never sees your password.
+3. Turn off **Usage credits** (also called extra usage) at https://claude.ai/settings/usage. Powsy won't call Claude while they are on.
+4. For Gemini, turn off paid credits: press Start, type Terminal, press Enter, type `agy`, press Enter, type `/config`, press Enter, and turn **Use AI Credits** off. Powsy won't call Gemini while it is on.
+5. Install the Claude in Chrome extension and sign in to it.
+6. Press **Check again**.
+
+Powsy refuses to run its bots while `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set on your PC, because those are billed per use and not by your plan.
+
+## Update
+
+There are no automatic updates. Run the installer of the new version. It asks to close Powsy if it is open. Your videos, settings and sign-in stay.
+
+## Uninstall
+
+In Windows, open **Settings**, then **Apps**, then **Installed apps**, and uninstall **Powsy Automation Bot**.
+
+This removes the program. These stay on your PC:
+
+- The folder `%LOCALAPPDATA%\Powsy Automation Bot`, with your videos (original and edited), your settings, your Claude sign-in and the logs. Installing Powsy again picks them up.
+- Claude Code, Antigravity and FFmpeg. Uninstall them on their own if you no longer want them.
+- Gemini's sign-in, which is shared with the Antigravity app and its editor extensions.
+
+Never share the data folder. It holds your sign-in.
+
+### Remove your data by hand
+
+This can't be undone.
+
+1. If you want to sign out of Claude, do it before uninstalling: open **AI Engines** and press **Disconnect**. If Powsy is already uninstalled, install it again first. Do this if the PC goes to someone else.
+2. Uninstall Powsy.
+3. Copy any finished videos you want to keep. They are in `data\edited` inside the folder.
+4. Press the Windows key and R, type `%LOCALAPPDATA%`, press Enter, and delete the folder `Powsy Automation Bot`.
+
+## For developers
+
+The app is a local Fastify server with a React page. It uses no paid API keys, only:
 
 - **Claude Code** on your Claude plan (`claude -p`). The default AI engine.
 - **Antigravity CLI** on your Google AI plan (`agy -p`). Gemini watches and listens to each video through it, so the SEO bot knows what is said (Taglish included) and what is on screen. Optional: without it, Claude looks at still frames instead and hears nothing. Gemini CLI no longer accepts personal Google AI plans, so it is not used.
@@ -13,25 +89,19 @@ It runs on your own computer (Windows or macOS) and uses no paid API keys, only:
 
 No AI model runs on your computer. All AI work goes through your Claude plan and your Google AI plan.
 
-## Before you start
-
-You need a paid Claude plan. A Google AI plan is optional: with it, Gemini watches and hears your videos. You pay Anthropic and Google directly. Powsy is free, and its work uses up the quota of your plans.
-
-Powsy is an independent app. Anthropic and Google did not make or approve it.
-
-## Requirements
+## Requirements to run from source
 
 | Tool | Notes |
 | --- | --- |
 | Node.js 22.13 or newer (LTS). No C++ build tools needed | https://nodejs.org |
-| FFmpeg and ffprobe on your PATH | macOS: `brew install ffmpeg`. Windows: `winget install Gyan.FFmpeg` |
+| FFmpeg and ffprobe on your PATH | macOS: `brew install ffmpeg`. Windows: `winget install Gyan.FFmpeg.Essentials` |
 | Claude Code | Use the native installer: https://code.claude.com/docs/en/setup. On Windows the app needs `claude.exe`; the npm `.cmd` shim is not supported. Keep **Usage credits** (also called extra usage) off at https://claude.ai/settings/usage: the app won't call Claude while they are on, and says so when it can't check |
 | Antigravity CLI (optional) | Install from https://antigravity.google/docs/cli/install. Once signed in, Gemini is used straight away: its first real call is the test, and if it fails Claude takes over until you fix it and press **Check again**. Keep **Use AI Credits** off in Antigravity's settings: the app won't call agy unless `~/.gemini/config/config.json` says it is off |
 | Claude in Chrome extension | Needed for posting |
 
 **Do not set `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`.** Any of them switches a CLI from your Claude plan or your Google AI plan to pay-per-use API billing. The app refuses to run bots while one is set, and never passes them to child processes.
 
-## Run it
+## Run from source
 
 ```bash
 npm install
@@ -72,7 +142,7 @@ Captions are off by default. Turn on **Burn captions into the clip** in the Vide
 - Montserrat, Poppins, Anton, Bebas Neue and Inter come with the app. **More fonts** has 12 more from Google Fonts. A font is only downloaded when you press **Download**, is checked before it is used, and is kept in the `fonts` folder of your data folder.
 - If the font you saved is not on the computer, captions use Montserrat and the app says so.
 
-All 17 fonts are free to use under the SIL Open Font License. The licence texts are in `server/fonts/licences`.
+All 17 fonts are free to use under the SIL Open Font License. The licence texts are in `server/fonts/licences`, and those of the five built-in fonts also in the installed `THIRD-PARTY-NOTICES.txt`.
 
 ## How a batch runs
 
@@ -91,6 +161,7 @@ The Bot log streams live at `GET /api/log/stream` (server-sent events; reconnect
 | `shared/` | Zod schemas, types and defaults for every bot's settings and every message between server and client. The bot registry lives here |
 | `server/` | Fastify API, SQLite migrations, engine checks, process runner, media intake, the bots, the job queue and the Bot log stream |
 | `client/` | React UI |
+| `packaging/` | The Windows launcher and the installer build |
 
 ## Develop
 
@@ -102,11 +173,23 @@ npm run check:media                # editing checks on made-up clips, with your 
 npm run check:media -- --only preview   # only the checks with this word in their name
 ```
 
+## Build the Windows installer
+
+Needs Windows, Inno Setup 6.7 (`winget install JRSoftware.InnoSetup`) and a network connection.
+
+```bash
+npm run package:windows
+```
+
+The result is `packaging/out/Powsy-Setup-<version>.exe`. The CI job "Windows installer" builds it, installs it, installs over it and uninstalls it on a GitHub build machine, and uploads nothing. Its script, `packaging/windows/check-installer.ps1`, refuses to run anywhere else.
+
+The installed app keeps its data in `%LOCALAPPDATA%\Powsy Automation Bot\data` and uses the first free port from 4317 to 4326. A copy run from source uses `./data` and port 4317.
+
 ## How it stays safe
 
 - Listens on 127.0.0.1 only and rejects other Host headers.
 - Write requests need a same-origin `Origin` and a per-launch token.
-- External programs run with argument arrays, never through a shell, with timeouts and output caps.
+- External programs run with argument arrays, timeouts and output caps, not through a shell. Only the windows for signing in and installing a tool need one: their commands are fixed, and nothing from the page or from a video goes into them.
 - Bot settings are validated against the shared schemas before they are saved.
 - SQL is parameterised; schema changes only through numbered migrations, which never drop tables.
 - No API keys are stored.

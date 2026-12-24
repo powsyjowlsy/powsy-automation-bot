@@ -23,6 +23,15 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ POWSY_PORT: "80" }, root)).toThrow(/POWSY_PORT/);
     expect(() => loadConfig({ POWSY_PORT: "abc" }, root)).toThrow(/POWSY_PORT/);
   });
+
+  it("needs a full path for the data when a launcher starts it, because the program folder is replaced by updates", () => {
+    const folder = path.resolve("/data/powsy");
+    expect(loadConfig({ POWSY_DATA_DIR: folder }, root, true).dataDir).toBe(folder);
+    for (const env of [{}, { POWSY_DATA_DIR: "" }, { POWSY_DATA_DIR: "  " }, { POWSY_DATA_DIR: "data" }, { POWSY_DATA_DIR: "./data" }]) {
+      expect(() => loadConfig(env, root, true)).toThrow(/POWSY_DATA_DIR/);
+    }
+    expect(loadConfig({ POWSY_DATA_DIR: "data" }, root).dataDir).toBe(path.resolve("data"));
+  });
 });
 
 describe("readAppVersion", () => {

@@ -42,12 +42,12 @@ export function SetupGuideModal({ onClosed }: { readonly onClosed: () => void })
         </p>
         <p>Powsy is an independent app. Anthropic and Google did not make or approve it.</p>
         <ol className="help-list">
-          <li>Claude Code: install it with the native installer from code.claude.com/docs/en/setup.</li>
-          <li>Antigravity CLI (optional, for Gemini): install it from antigravity.google. Without it, Claude looks at still frames and can&apos;t hear speech.</li>
+          <li>Claude Code: open AI Engines and press Install Claude Code. If that button is not there, install it as code.claude.com/docs/en/setup shows.</li>
+          <li>Antigravity (optional, for Gemini): press Install Antigravity there, or install it as antigravity.google/docs/cli/install shows. Without it, Claude looks at still frames and can&apos;t hear speech.</li>
           <li>
-            FFmpeg: on Windows run <Code>winget install Gyan.FFmpeg</Code>; on a Mac run <Code>brew install ffmpeg</Code>.
+            FFmpeg: press Install FFmpeg there. Or type it in a terminal: <Code>winget install Gyan.FFmpeg.Essentials</Code> on Windows, <Code>brew install ffmpeg</Code> on a Mac.
           </li>
-          <li>Open AI Engines and press Sign in to Claude Code. For Gemini, press Sign in to Antigravity. A window opens; finish signing in there.</li>
+          <li>In AI Engines, press Sign in to Claude Code. For Gemini, press Sign in to Antigravity. A window opens; finish signing in there.</li>
           <li>For Claude, turn off Usage credits (also called extra usage) at claude.ai/settings/usage. Powsy won&apos;t call Claude while they are on.</li>
           <li>
             For Gemini, turn off paid credits. Open a terminal (on Windows, press Start, type Terminal and press Enter). Type <Code>agy</Code> and press Enter. Type <Code>/config</Code> and press Enter, turn Use AI Credits off, then close the terminal. Powsy won&apos;t call Gemini while it is on.

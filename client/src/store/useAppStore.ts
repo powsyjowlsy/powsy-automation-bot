@@ -1,4 +1,4 @@
-import type { AppSettings, Batch, BotId, ConnectionsReport, EngineId, EngineReport, PipelineEvent } from "@powsy/shared";
+import type { AppSettings, Batch, BotId, ConnectionsReport, EngineId, EngineReport, PipelineEvent, ToolId, ToolsReport } from "@powsy/shared";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { ApiError, api as defaultApi, type Api, type BotSummary, type ConnectionAction, type EngineCheckMode, type StoredVideo } from "../api";
@@ -65,11 +65,19 @@ export interface AppState {
   readonly connectionErrors: Partial<Record<EngineId, string>>;
   readonly holdPending: boolean;
   readonly holdError: string | null;
+  /** What can be installed, and the install that is going on. */
+  readonly tools: ToolsReport | null;
+  /** The tool whose install was just asked for. */
+  readonly toolPending: ToolId | null;
+  /** Why the last request to install was refused. */
+  readonly toolErrors: Partial<Record<ToolId, string>>;
 
   readonly loadConnections: () => Promise<void>;
   readonly refreshConnections: () => Promise<void>;
   readonly changeConnection: (engine: EngineId, action: ConnectionAction) => Promise<void>;
   readonly releaseHold: () => Promise<void>;
+  readonly loadTools: () => Promise<void>;
+  readonly installTool: (tool: ToolId) => Promise<void>;
   readonly loadAll: () => Promise<void>;
   readonly checkEngines: (mode: EngineCheckMode) => Promise<void>;
   readonly setAffiliateMode: (on: boolean) => Promise<void>;
@@ -108,6 +116,8 @@ export function createAppStore(api: Api): StoreApi<AppState> {
   /** Answers to button presses so far. A read sent before the latest one is out of date. */
   let answered = 0;
   let presses = 0;
+  /** The same for the install buttons. */
+  let toolAnswers = 0;
   let refreshing: Promise<void> | null = null;
   let refreshAgain = false;
   let pressesAtRefresh = 0;
@@ -242,6 +252,35 @@ export function createAppStore(api: Api): StoreApi<AppState> {
           set({ holdError: messageOf(err) });
         } finally {
           set({ holdPending: false });
+        }
+      },
+
+      tools: null,
+      toolPending: null,
+      toolErrors: {},
+
+      loadTools: async () => {
+        const before = toolAnswers;
+        try {
+          const tools = await api.fetchTools();
+          if (toolAnswers === before) set({ tools });
+        } catch {
+          // What is shown stays. Without a first answer there is the official page instead of a button.
+        }
+      },
+
+      installTool: async (tool) => {
+        set({ toolPending: tool, toolErrors: {} });
+        try {
+          const tools = await api.installTool(tool);
+          toolAnswers += 1;
+          set({ tools });
+        } catch (err) {
+          // Refused often means another tab got there first: show what is true now, then why.
+          await Promise.all([get().loadTools(), get().loadConnections(), get().checkEngines("cached")]);
+          set({ toolErrors: { [tool]: messageOf(err) } });
+        } finally {
+          set({ toolPending: null });
         }
       },
 

@@ -11,6 +11,7 @@ import { OfficeView } from "./office/OfficeView";
 import { BotSettingsModal } from "./panels/BotSettingsModal";
 import { connectConnections } from "./store/connectionSync";
 import { browserEventSource, connectLogStream } from "./store/logStream";
+import { connectTools } from "./store/toolSync";
 import { appStore, useAppStore } from "./store/useAppStore";
 import { applyTheme, saveTheme, type Theme } from "./theme";
 import { VideoDetailModal } from "./videos/VideoDetailModal";
@@ -44,9 +45,11 @@ export function App({ initialTheme }: { readonly initialTheme: Theme }): ReactEl
   useEffect(() => {
     void appStore.getState().loadAll();
     const stopSync = connectConnections(appStore);
+    const stopTools = connectTools(appStore);
     const stopLog = connectLogStream(appStore, browserEventSource);
     return () => {
       stopSync();
+      stopTools();
       stopLog();
     };
   }, []);

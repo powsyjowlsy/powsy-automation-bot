@@ -41,6 +41,20 @@
   min-height: 44px;
 }
 
+.install-tool {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.install-tool .actions {
+  align-items: center;
+}
+
+.check .install-tool {
+  margin-top: var(--space-2);
+}
+
 .connection-warning {
   display: grid;
   gap: var(--space-3);

@@ -1,4 +1,4 @@
-import type { Connection, ConnectionsReport, Hold } from "@powsy/shared";
+import { TOOL_IDS, type Connection, type ConnectionsReport, type Hold, type ToolId, type ToolsReport, type ToolStatus } from "@powsy/shared";
 
 export function makeConnection(over: Partial<Connection> = {}): Connection {
   return { engine: "claude-cli", state: "connected", detail: "Signed in with your Claude plan.", fix: null, signInEndsAt: null, quota: null, ...over };
@@ -12,6 +12,11 @@ export function makeReport(claude: Partial<Connection> = {}, gemini: Partial<Con
   };
 }
 
+/** All three tools at rest. `one` changes a single one. */
+export function makeTools(canInstall = true, one: { readonly tool: ToolId } & Partial<ToolStatus> = { tool: "ffmpeg" }): ToolsReport {
+  return { tools: TOOL_IDS.map((tool) => ({ tool, state: "idle", canInstall, problem: null, ...(one.tool === tool ? one : {}) })) };
+}
+
 export const ENGINE_REPORT = {
   ready: true,
   transcription: true,
@@ -22,6 +27,8 @@ export const ENGINE_REPORT = {
 
 export interface FakeServer {
   report: ConnectionsReport;
+  tools: ToolsReport;
+  engines: object;
   /** Every request as "METHOD url". */
   readonly calls: string[];
   /** Answers of the next requests to a URL, in order. They win over `report`. */
@@ -39,6 +46,8 @@ export function fakeServer(report: ConnectionsReport): FakeServer {
   const answers = new Map<string, (() => Response | Promise<Response>)[]>();
   const server: FakeServer = {
     report,
+    tools: makeTools(),
+    engines: ENGINE_REPORT,
     calls,
     answers,
     posts: () => calls.filter((c) => c.startsWith("POST ")).map((c) => c.slice(5)),
@@ -47,7 +56,8 @@ export function fakeServer(report: ConnectionsReport): FakeServer {
       calls.push(`${init?.method ?? "GET"} ${url}`);
       const special = answers.get(url)?.shift();
       if (special !== undefined) return special();
-      if (url.startsWith("/api/engines")) return jsonAnswer(200, ENGINE_REPORT);
+      if (url.startsWith("/api/engines")) return jsonAnswer(200, server.engines);
+      if (url.startsWith("/api/tools")) return jsonAnswer(200, server.tools);
       if (url.startsWith("/api/connections") || url === "/api/hold/release") return jsonAnswer(200, server.report);
       if (url === "/api/batches") return jsonAnswer(200, { batches: [] });
       if (url === "/api/videos") return jsonAnswer(200, { videos: [] });

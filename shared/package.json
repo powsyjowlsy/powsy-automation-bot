@@ -1,6 +1,6 @@
 {
   "name": "@powsy/shared",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Contracts shared by the server and client: Zod schemas, inferred types and defaults.",
   "type": "module",

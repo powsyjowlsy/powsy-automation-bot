@@ -4,7 +4,7 @@ import tseslint from "typescript-eslint";
 import reactHooks from "eslint-plugin-react-hooks";
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/node_modules/**", "data/**", "coverage/**"] },
+  { ignores: ["**/dist/**", "**/node_modules/**", "data/**", "coverage/**", "packaging/out/**", "packaging/cache/**"] },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
   {
@@ -26,7 +26,7 @@ export default tseslint.config(
     rules: reactHooks.configs.recommended.rules,
   },
   {
-    files: ["**/*.js"],
+    files: ["**/*.js", "packaging/**/*.mjs"],
     ...tseslint.configs.disableTypeChecked,
   },
 );

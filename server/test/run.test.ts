@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -125,17 +125,37 @@ describe("runProcess", () => {
 
   describe("when a tool leaves a helper behind that keeps its output open", () => {
     /** Longer than the test waits, and it ends by itself if the test can't stop it. */
-    const HELPER = "setTimeout(() => {}, 8000)";
-    /** Prints the helper's process id, so the test can stop it. */
-    const tool = (then: string): string[] => [
+    const HELPER = "setTimeout(() => {}, 30_000)";
+    /** Prints the helper's process id. Then `file` gets that and the tool's own, so the test knows both run. */
+    const tool = (file: string, then: string): string[] => [
       "-e",
       `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(HELPER)}], { detached: true, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] });
        c.unref();
-       process.stdout.write(String(c.pid));
+       process.stdout.write(String(c.pid), () => require("node:fs").writeFileSync(${JSON.stringify(file)}, c.pid + " " + process.pid + "\\n"));
        ${then}`,
     ];
     const ENDS = "";
     const STAYS = "setInterval(() => {}, 1000);";
+    const LIMIT_MS = 60_000;
+
+    const isRunning = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        expect(err).toMatchObject({ code: "ESRCH" });
+        return false;
+      }
+    };
+
+    let dir: string;
+    beforeEach(() => {
+      dir = mkdtempSync(path.join(os.tmpdir(), "powsy-run-"));
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      rmSync(dir, { recursive: true, force: true });
+    });
 
     it.each([
       ["the time limit, after the tool itself ended", ENDS, "timedOut", 0],
@@ -143,32 +163,34 @@ describe("runProcess", () => {
       ["a stop, after the tool itself ended", ENDS, "aborted", 0],
       ["a stop, while the tool still runs", STAYS, "aborted", null],
     ] as const)("holds %s", async (_what, then, why, exitCode) => {
+      const file = path.join(dir, "ids.txt");
       const stop = new AbortController();
-      const begin = performance.now();
-      if (why === "aborted") {
-        setTimeout(() => {
-          stop.abort();
-        }, 1000);
-      }
-      const res = await runProcess(node, { args: tool(then), timeoutMs: why === "timedOut" ? 1000 : 60_000, signal: stop.signal });
-      const took = performance.now() - begin;
-      const helper = Number(res.stdout);
-      expect(helper).toBeGreaterThan(0);
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      const running = runProcess(node, { args: tool(file, then), timeoutMs: LIMIT_MS, signal: stop.signal });
+      const limit = timers.mock.calls.find(([, ms]) => ms === LIMIT_MS)?.[0];
+      // How long two programs need to start depends on the computer, so nothing here counts on it.
+      const ids = (): string => (existsSync(file) ? readFileSync(file, "utf8") : "");
+      await expect.poll(ids, { timeout: 15_000 }).toMatch(/^\d+ \d+\n$/);
+      const [helper = 0, self = 0] = ids().split(" ").map(Number);
       try {
+        // Gone is not enough: Node has to have noticed it, or the stop still counts as what ended it.
+        if (then === ENDS) await expect.poll(() => process.getActiveResourcesInfo()).not.toContain("ProcessWrap");
+        else expect(isRunning(self)).toBe(true);
+        const begin = performance.now();
+        if (why === "aborted") stop.abort();
+        else limit?.();
+        const res = await running;
+        const took = performance.now() - begin;
         // Still there, so it was not its end that the answer waited for.
-        expect(() => process.kill(helper, 0)).not.toThrow();
+        expect(isRunning(helper)).toBe(true);
         expect(took).toBeLessThan(5000);
+        expect(res.stdout).toBe(String(helper));
         expect(res[why]).toBe(true);
         if (exitCode !== null) expect(res.exitCode).toBe(exitCode);
       } finally {
-        try {
-          process.kill(helper);
-        } catch (err) {
-          // It ended by itself.
-          expect(err).toMatchObject({ code: "ESRCH" });
-        }
+        if (isRunning(helper)) process.kill(helper);
       }
-    }, 20_000);
+    }, 25_000);
   });
 
   it("caps output and reports truncation", async () => {

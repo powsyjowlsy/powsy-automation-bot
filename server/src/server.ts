@@ -3,13 +3,14 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { BOT_IDS, BOT_REGISTRY, BotIdSchema, CaptionPreviewRequestSchema, EngineIdSchema, FontIdSchema, RunBatchRequestSchema, VideoEditSummarySchema, VideoNoteSchema, type ConnectionsReport, type EngineId } from "@powsy/shared";
+import { BOT_IDS, BOT_REGISTRY, BotIdSchema, CaptionPreviewRequestSchema, EngineIdSchema, FontIdSchema, RunBatchRequestSchema, ToolIdSchema, VideoEditSummarySchema, VideoNoteSchema, type ConnectionsReport, type EngineId, type ToolsReport } from "@powsy/shared";
 import { z } from "zod";
 import { appendLog, recentLogs } from "./db/botLog.js";
 import type { Db } from "./db/database.js";
 import type { CaptionPreviews } from "./editing/preview.js";
 import type { Connections } from "./engines/connections.js";
 import type { EngineMonitor } from "./engines/detect.js";
+import type { InstallTools } from "./engines/installTools.js";
 import { streamLog, type StreamOptions } from "./events/sse.js";
 import { fontEntry } from "./fonts/catalog.js";
 import type { FontStore } from "./fonts/store.js";
@@ -45,6 +46,8 @@ export interface ServerDeps {
   readonly kickWorker: () => void;
   /** Signing in and out of Claude and Gemini. */
   readonly connections: Connections;
+  /** Installing the programs the app needs. */
+  readonly installTools: InstallTools;
   readonly fonts: FontStore;
   readonly previews: CaptionPreviews;
   readonly sse?: StreamOptions;
@@ -55,9 +58,10 @@ export interface ServerDeps {
  * Antigravity one test prompt, and other websites must not be able to spend that quota.
  */
 const EngineCheckSchema = z.strictObject({ deep: z.boolean().optional() });
-/** Nothing from the page reaches a sign-in, so a body with anything in it is refused. */
+/** Nothing from the page reaches a sign-in or an install, so a body with anything in it is refused. */
 const NoBodySchema = z.strictObject({});
 const EngineParamsSchema = z.object({ engine: EngineIdSchema });
+const ToolParamsSchema = z.object({ tool: ToolIdSchema });
 const BotParamsSchema = z.object({ id: BotIdSchema });
 const FontParamsSchema = z.object({ id: FontIdSchema });
 const IdParamsSchema = z.object({ id: z.string().regex(/^[A-Za-z0-9-]{1,64}$/) });
@@ -113,7 +117,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   /** The last known state. A GET never starts a program. */
   app.get("/api/connections", () => deps.connections.report());
 
-  const withoutBody = async (req: FastifyRequest, reply: FastifyReply, status: 200 | 202, act: () => Promise<ConnectionsReport>): Promise<FastifyReply> => {
+  const withoutBody = async (req: FastifyRequest, reply: FastifyReply, status: 200 | 202, act: () => Promise<ConnectionsReport | ToolsReport>): Promise<FastifyReply> => {
     const body = NoBodySchema.safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: "The request is not valid.", issues: issuesOf(body.error) });
     return reply.code(status).send(await act());
@@ -131,6 +135,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.post("/api/connections/:engine/switch", (req, reply) => forEngine(req, reply, 202, (engine) => deps.connections.switchAccount(engine)));
   /** "Resume" after a pause. */
   app.post("/api/hold/release", (req, reply) => withoutBody(req, reply, 200, () => deps.connections.resume()));
+
+  /* ---------- Installing tools ---------- */
+
+  /** Starts no program either. */
+  app.get("/api/tools", () => deps.installTools.report());
+
+  app.post("/api/tools/:tool/install", async (req, reply) => {
+    const params = ToolParamsSchema.safeParse(req.params);
+    if (!params.success) return reply.code(404).send({ error: "No such tool." });
+    return withoutBody(req, reply, 202, () => deps.installTools.install(params.data.tool));
+  });
 
   /* ---------- Bots and app settings ---------- */
 

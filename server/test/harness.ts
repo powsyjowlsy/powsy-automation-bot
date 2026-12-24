@@ -12,11 +12,13 @@ import { createClaudeStarter, type ClaudeStarter } from "../src/engines/claudeSt
 import { ClaudeUsage } from "../src/engines/claudeUsage.js";
 import { Connections, type ConnectionsDeps } from "../src/engines/connections.js";
 import { usesOwnPlan, type AccountMonitor, type Accounts } from "../src/engines/detect.js";
+import { InstallTools, type InstallToolsDeps } from "../src/engines/installTools.js";
 import type { Fetch } from "../src/fonts/download.js";
 import { FontStore } from "../src/fonts/store.js";
 import { Pipeline } from "../src/pipeline/orchestrator.js";
+import type { InstallWindow, InstallWindowOptions } from "../src/proc/installWindow.js";
+import { childEnv, type RunOptions, type RunResult } from "../src/proc/run.js";
 import { fakeFonts } from "./fakeFonts.js";
-import type { RunOptions, RunResult } from "../src/proc/run.js";
 import type { SignInWindow, SignInWindowOptions, WindowEnd } from "../src/proc/signInWindow.js";
 
 /*
@@ -148,11 +150,21 @@ export function readyReport(gemini: boolean): EngineReport {
   };
 }
 
+/**
+ * The app's database, without the wait for the disk after every change. On a busy disk that is
+ * most of a test's time, and only a power cut needs it: a restart of the app finds everything.
+ */
+function openForTest(file: string): Db {
+  const db = openDatabase(file);
+  db.exec("PRAGMA synchronous = OFF");
+  return db;
+}
+
 /** `migrations` can stop short of the newest, to stand in for a database an older version left. */
 export function createHarness(migrations: readonly Migration[] = MIGRATIONS, storage: "memory" | "disk" = "memory"): Harness {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), "powsy-test-"));
   const dbFile = storage === "disk" ? path.join(dataDir, "powsy.sqlite") : ":memory:";
-  const db = openDatabase(dbFile);
+  const db = openForTest(dbFile);
   runMigrations(db, migrations);
   const calls: Call[] = [];
   const claudeFolder = claudeSignInDir(dataDir);
@@ -180,7 +192,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS, sto
     restart: () => {
       if (storage !== "disk") throw new Error("Only a database on disk outlives a restart.");
       h.db.close();
-      Object.assign(h, { db: openDatabase(dbFile) });
+      Object.assign(h, { db: openForTest(dbFile) });
       Object.assign(h, { pipeline: newPipeline() });
     },
     cleanup: () => {
@@ -366,6 +378,57 @@ export function connectionsFor(h: Harness, own: Partial<ConnectionsDeps> = {}): 
       throw new Error("This test expects no sign-in window.");
     },
     appVersion: APP_VERSION,
+    now: () => h.clock,
+    ...own,
+  });
+}
+
+/** Stands in for the install window. It only notes what it was asked to open, and starts nothing. */
+export class FakeInstallWindows {
+  readonly opened: InstallWindowOptions[] = [];
+  letGo = 0;
+  /** Set to make the next window impossible to ask for. */
+  refuse: Error | null = null;
+  private finish: ((why?: Error) => void) | null = null;
+
+  readonly open = (options: InstallWindowOptions): InstallWindow => {
+    if (this.refuse !== null) throw this.refuse;
+    if (this.finish !== null) throw new Error("A second window was opened.");
+    this.opened.push(options);
+    const done = new Promise<void>((resolve, reject) => {
+      this.finish = (why) => {
+        this.finish = null;
+        if (why === undefined) resolve();
+        else reject(why);
+      };
+    });
+    return {
+      done,
+      letGo: () => {
+        this.letGo += 1;
+        this.finish?.();
+      },
+    };
+  };
+
+  /** The window is gone, or never came. How the install went is not known from it. */
+  end(why?: Error): void {
+    if (this.finish === null) throw new Error("No window is open.");
+    this.finish(why);
+  }
+}
+
+/** The install buttons on the harness's tools. A test that only needs a server to start leaves `own` out. */
+export function installToolsFor(h: Harness, own: Partial<InstallToolsDeps> = {}): InstallTools {
+  return new InstallTools({
+    db: h.db,
+    engines: h.engines,
+    env: childEnv({}),
+    findExecutable: h.findExecutable,
+    findWinget: () => Promise.resolve(null),
+    openWindow: () => {
+      throw new Error("This test expects no install window.");
+    },
     now: () => h.clock,
     ...own,
   });

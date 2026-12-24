@@ -49,6 +49,8 @@ export const EngineCheckSchema = z.object({
   required: z.boolean(),
   detail: z.string(),
   fix: z.string().nullable(),
+  /** True when the program was not found, so installing it is what helps. */
+  missing: z.boolean().optional(),
 });
 export type EngineCheck = z.infer<typeof EngineCheckSchema>;
 

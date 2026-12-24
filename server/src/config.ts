@@ -50,7 +50,14 @@ export function readAppVersion(repoRoot: string): string {
   return z.object({ version: z.string().min(1).max(40) }).parse(JSON.parse(text)).version;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv, repoRoot: string): AppConfig {
+/**
+ * `launched`: a launcher started the app. The program folder is then replaced by every
+ * update, so the data must never end up in it, and there is no default place.
+ */
+export function loadConfig(env: NodeJS.ProcessEnv, repoRoot: string, launched = false): AppConfig {
+  if (launched && !path.isAbsolute(env["POWSY_DATA_DIR"]?.trim() ?? "")) {
+    throw new Error("Powsy was not told where to keep its data. POWSY_DATA_DIR must be the full path of a folder.");
+  }
   const parsed = EnvSchema.safeParse(env);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");

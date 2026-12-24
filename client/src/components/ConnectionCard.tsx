@@ -1,4 +1,4 @@
-import type { Connection, ConnectionState, EngineId, QuotaRow } from "@powsy/shared";
+import type { Connection, ConnectionState, EngineId, QuotaRow, ToolId, ToolStatus } from "@powsy/shared";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { ConnectionAction } from "../api";
 import { CheckIcon, FailIcon, IdleIcon, WarnIcon, WorkingIcon } from "../icons";
@@ -6,20 +6,23 @@ import { formatManila } from "../lib/format";
 import { useKeepFocus } from "../lib/useKeepFocus";
 import { browserStorage } from "../lib/viewPref";
 import { useAppStore } from "../store/useAppStore";
+import { InstallTool, useToolStatus } from "./InstallTool";
 
 export const CLAUDE_USAGE_URL = "https://claude.ai/settings/usage";
 const CONNECTED_KEY = "powsy.claudeConnected";
 const SHOW_END_WITHIN_MS = 3 * 24 * 60 * 60 * 1000;
 
-const ACCOUNTS: Readonly<Record<EngineId, { name: string; signIn: string; warning: string }>> = {
+const ACCOUNTS: Readonly<Record<EngineId, { name: string; tool: ToolId; signIn: string; warning: string }>> = {
   "claude-cli": {
     name: "Claude",
+    tool: "claude-code",
     signIn: "Sign in to Claude Code",
     warning:
       "This signs Powsy out of Claude. Claude Code elsewhere on this computer stays signed in. If a batch is running, Powsy finishes the current step, then waits.",
   },
   "antigravity-cli": {
     name: "Gemini",
+    tool: "antigravity",
     signIn: "Sign in to Antigravity",
     warning:
       "This also signs out the Antigravity app and its editor extensions on this computer. If a batch is running, Powsy finishes the current step, then waits.",
@@ -38,10 +41,13 @@ const LABELS: Readonly<Record<ConnectionState, string>> = {
   unknown: "Couldn't check",
 };
 
+const INSTALL_LABELS: Readonly<Record<Exclude<ToolStatus["state"], "idle">, string>> = { installing: "Installing", checking: "Checking" };
+
 /** The label says all there is to say in these states. */
 const NO_DETAIL: ReadonlySet<ConnectionState> = new Set(["signing-in", "disconnecting"]);
 
-function StateIcon({ state, toFix }: { readonly state: ConnectionState; readonly toFix: boolean }): ReactElement {
+function StateIcon({ state, toFix, working }: { readonly state: ConnectionState; readonly toFix: boolean; readonly working: boolean }): ReactElement {
+  if (working) return <WorkingIcon className="icon" />;
   if (state === "connected") return toFix ? <WarnIcon className="icon icon-warn" /> : <CheckIcon className="icon icon-ok" />;
   if (state === "wrong-account") return <FailIcon className="icon icon-fail" />;
   if (state === "not-installed" || state === "not-signed-in") return <IdleIcon className="icon" />;
@@ -89,13 +95,16 @@ type Warned = "disconnect" | "switch";
 
 function Card({ connection }: { readonly connection: Connection }): ReactElement {
   const { engine, state, detail, fix, signInEndsAt, quota } = connection;
-  const { name, signIn, warning } = ACCOUNTS[engine];
+  const { name, tool, signIn, warning } = ACCOUNTS[engine];
   const pending = useAppStore((s) => s.connectionPending[engine]);
   const error = useAppStore((s) => s.connectionErrors[engine]);
   const refreshing = useAppStore((s) => s.connectionsRefreshing);
   const changeConnection = useAppStore((s) => s.changeConnection);
   const refreshConnections = useAppStore((s) => s.refreshConnections);
-  const setOpenModal = useAppStore((s) => s.setOpenModal);
+  const installState = useToolStatus(tool)?.state ?? "idle";
+  const missing = state === "not-installed";
+  const installing = missing && installState !== "idle";
+  const label = installing ? INSTALL_LABELS[installState] : LABELS[state];
 
   const [warned, setWarned] = useState<Warned | null>(null);
   const signedIn = state === "connected" || state === "wrong-account";
@@ -108,7 +117,7 @@ function Card({ connection }: { readonly connection: Connection }): ReactElement
   const heading = useRef<HTMLHeadingElement>(null);
   const safe = useRef<HTMLButtonElement>(null);
   const returnTo = useRef<Warned | null>(null);
-  const focus = useKeepFocus(box, heading, `${state}/${confirming ?? ""}`);
+  const focus = useKeepFocus(box, heading, `${state}/${confirming ?? ""}/${installState}`);
 
   useLayoutEffect(() => {
     if (confirming !== null) safe.current?.focus();
@@ -143,16 +152,16 @@ function Card({ connection }: { readonly connection: Connection }): ReactElement
           {name}
         </h3>
         <p className="connection-state">
-          <StateIcon state={state} toFix={fix !== null} />
-          <span className="connection-label">{LABELS[state]}</span>
+          <StateIcon state={state} toFix={fix !== null} working={installing} />
+          <span className="connection-label">{label}</span>
         </p>
       </div>
       <span className="visually-hidden" role="status">
-        {`${name}: ${LABELS[state]}`}
+        {`${name}: ${label}`}
       </span>
 
-      {!NO_DETAIL.has(state) && <p className="muted connection-text">{detail}</p>}
-      {fix !== null && <p className="connection-text">{fix}</p>}
+      {!NO_DETAIL.has(state) && !installing && <p className="muted connection-text">{detail}</p>}
+      {missing ? <InstallTool tool={tool} otherwise={fix} /> : fix !== null && <p className="connection-text">{fix}</p>}
       {fix?.includes(CLAUDE_USAGE_URL) === true && !noQuota && (
         <p className="connection-text">
           <a className="connection-link" href={CLAUDE_USAGE_URL} target="_blank" rel="noreferrer">
@@ -184,12 +193,8 @@ function Card({ connection }: { readonly connection: Connection }): ReactElement
         </p>
       )}
 
-      {confirming === null ? (
+      {missing ? null : confirming === null ? (
         <div className="actions">
-          {state === "not-installed" &&
-            button("How to install", () => {
-              setOpenModal({ kind: "setup" });
-            })}
           {state === "not-signed-in" &&
             button(signIn, () => {
               send("sign-in");

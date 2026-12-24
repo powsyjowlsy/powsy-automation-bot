@@ -9,7 +9,7 @@ import { CaptionPreviews, previewSize } from "../src/editing/preview.js";
 import { TOKEN_HEADER } from "../src/security/localGuard.js";
 import { buildServer } from "../src/server.js";
 import { saveBotSettings } from "../src/settings/botSettings.js";
-import { captionParts, connectionsFor, createHarness, result, type Harness } from "./harness.js";
+import { captionParts, connectionsFor, createHarness, installToolsFor, result, type Harness } from "./harness.js";
 
 const HOST = "127.0.0.1:4317";
 const headers = { host: HOST, origin: `http://${HOST}`, [TOKEN_HEADER]: "t-123" };
@@ -51,6 +51,7 @@ function serve(previews?: CaptionPreviews): Promise<FastifyInstance> {
     pipeline: h.pipeline,
     kickWorker: () => undefined,
     connections: connectionsFor(h),
+    installTools: installToolsFor(h),
     ...captionParts(h, (url) => {
       asked.push(url);
       return Promise.resolve(new Response("not a font"));

@@ -53,10 +53,10 @@ describe("help modals", () => {
     ]);
     expect(paragraphs).toContain("Never share your Powsy data folder. It holds your sign-in.");
     expect(items()).toEqual([
-      "Claude Code: install it with the native installer from code.claude.com/docs/en/setup.",
-      "Antigravity CLI (optional, for Gemini): install it from antigravity.google. Without it, Claude looks at still frames and can't hear speech.",
-      "FFmpeg: on Windows run winget install Gyan.FFmpeg; on a Mac run brew install ffmpeg.",
-      "Open AI Engines and press Sign in to Claude Code. For Gemini, press Sign in to Antigravity. A window opens; finish signing in there.",
+      "Claude Code: open AI Engines and press Install Claude Code. If that button is not there, install it as code.claude.com/docs/en/setup shows.",
+      "Antigravity (optional, for Gemini): press Install Antigravity there, or install it as antigravity.google/docs/cli/install shows. Without it, Claude looks at still frames and can't hear speech.",
+      "FFmpeg: press Install FFmpeg there. Or type it in a terminal: winget install Gyan.FFmpeg.Essentials on Windows, brew install ffmpeg on a Mac.",
+      "In AI Engines, press Sign in to Claude Code. For Gemini, press Sign in to Antigravity. A window opens; finish signing in there.",
       "For Claude, turn off Usage credits (also called extra usage) at claude.ai/settings/usage. Powsy won't call Claude while they are on.",
       "For Gemini, turn off paid credits. Open a terminal (on Windows, press Start, type Terminal and press Enter). Type agy and press Enter. Type /config and press Enter, turn Use AI Credits off, then close the terminal. Powsy won't call Gemini while it is on.",
       "Don't set ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY. Powsy won't start a batch while one is set.",
@@ -64,7 +64,7 @@ describe("help modals", () => {
       "In AI Engines, press Check again. Test Gemini sends one short prompt to check Gemini works.",
     ]);
     const code = [...document.querySelectorAll("code")];
-    expect(code.map((c) => c.textContent)).toEqual(["winget install Gyan.FFmpeg", "brew install ffmpeg", "agy", "/config", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+    expect(code.map((c) => c.textContent)).toEqual(["winget install Gyan.FFmpeg.Essentials", "brew install ffmpeg", "agy", "/config", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"]);
     expect(code.every((c) => c.getAttribute("translate") === "no")).toBe(true);
   });
 
