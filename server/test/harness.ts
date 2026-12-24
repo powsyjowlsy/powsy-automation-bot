@@ -146,11 +146,21 @@ export function readyReport(gemini: boolean): EngineReport {
   };
 }
 
+/**
+ * The app's database, without the wait for the disk after every change. On a busy disk that is
+ * most of a test's time, and only a power cut needs it: a restart of the app finds everything.
+ */
+function openForTest(file: string): Db {
+  const db = openDatabase(file);
+  db.exec("PRAGMA synchronous = OFF");
+  return db;
+}
+
 /** `migrations` can stop short of the newest, to stand in for a database an older version left. */
 export function createHarness(migrations: readonly Migration[] = MIGRATIONS, storage: "memory" | "disk" = "memory"): Harness {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), "powsy-test-"));
   const dbFile = storage === "disk" ? path.join(dataDir, "powsy.sqlite") : ":memory:";
-  const db = openDatabase(dbFile);
+  const db = openForTest(dbFile);
   runMigrations(db, migrations);
   const calls: Call[] = [];
   const claudeFolder = claudeSignInDir(dataDir);
@@ -178,7 +188,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS, sto
     restart: () => {
       if (storage !== "disk") throw new Error("Only a database on disk outlives a restart.");
       h.db.close();
-      Object.assign(h, { db: openDatabase(dbFile) });
+      Object.assign(h, { db: openForTest(dbFile) });
       Object.assign(h, { pipeline: newPipeline() });
     },
     cleanup: () => {

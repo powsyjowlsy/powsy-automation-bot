@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -51,6 +52,8 @@ namespace Powsy
         private const int StopWait = 60000;
         /// <summary>Windows ends programs that hold up a sign-out for long.</summary>
         private const int SignOutWait = 30000;
+        /// <summary>An app whose launcher was killed ends itself after 45 seconds at most.</summary>
+        private const int AppBeforeWait = 60000;
 
         private readonly Settings settings;
         private readonly LogFile log;
@@ -84,30 +87,58 @@ namespace Powsy
             window = new HiddenWindow(this);
             tray = NewTray();
             Listen();
-            if (running)
+            if (running && !Program.AnyRunning(settings.NodePath))
             {
                 // Once the message loop runs, or ending from here would not end anything.
                 Post(Begin);
                 return;
             }
-            // The copy before this one is still closing. Take its place when it is gone.
+            WaitForTheCopyBefore(running);
+        }
+
+        /// <summary>
+        /// The copy before this one is still closing, or it was killed and its app is still closing.
+        /// Two apps would work on the same data, so this one starts when both are gone.
+        /// </summary>
+        private void WaitForTheCopyBefore(bool running)
+        {
             ShowStarting();
-            System.Windows.Forms.Timer takeOver = new System.Windows.Forms.Timer();
-            takeOver.Interval = 200;
-            takeOver.Tick += delegate
+            int wait = Shell.Milliseconds("WAIT_MS", AppBeforeWait);
+            Stopwatch clock = Stopwatch.StartNew();
+            System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+            timer.Interval = 200;
+            timer.Tick += delegate
             {
-                if (signals.Take(0))
+                if (quitting)
                 {
-                    takeOver.Dispose();
+                    timer.Dispose();
+                    return;
+                }
+                if (!running)
+                {
+                    if (!signals.Take(0))
+                    {
+                        if (signals.Closing.WaitOne(0)) return;
+                        timer.Dispose();
+                        Leave(); // Another start was waiting too, and it got there first.
+                        return;
+                    }
+                    running = true;
+                    signals.Closing.Reset();
+                    clock.Restart();
+                }
+                if (!Program.AnyRunning(settings.NodePath))
+                {
+                    timer.Dispose();
                     Begin();
                 }
-                else if (!signals.Closing.WaitOne(0))
+                else if (clock.ElapsedMilliseconds > wait)
                 {
-                    takeOver.Dispose();
-                    Leave(); // Another start was waiting too, and it got there first.
+                    timer.Dispose();
+                    Fail("Powsy could not start, because the Powsy that was open before has not closed yet. Wait a minute, then open Powsy again. If you see this again, restart your computer.");
                 }
             };
-            takeOver.Start();
+            timer.Start();
         }
 
         private NotifyIcon NewTray()
@@ -162,7 +193,6 @@ namespace Powsy
         private void Begin()
         {
             if (quitting) return;
-            signals.Closing.Reset();
             log.Write("powsy", "Powsy is starting.");
             port = 0;
             TryNextPort();

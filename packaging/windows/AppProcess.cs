@@ -112,11 +112,6 @@ namespace Powsy
             return thread;
         }
 
-        public bool HasExited
-        {
-            get { return process.HasExited; }
-        }
-
         public void CloseInput(LogFile log)
         {
             try

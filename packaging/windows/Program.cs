@@ -11,6 +11,8 @@ namespace Powsy
     {
         /// <summary>How long `--quit` waits. The running copy ends the app itself after 60 seconds.</summary>
         private const int QuitWait = 75000;
+        /// <summary>`--quit` holds the mutex for a moment to look at it. A running copy holds it for good.</summary>
+        private const int MomentWait = 500;
 
         [STAThread]
         private static int Main(string[] args)
@@ -24,6 +26,7 @@ namespace Powsy
             if (args.Length > 0 && args[0] == "--quit") return QuitRunningCopy(signals, settings);
 
             bool running = signals.Take(0);
+            if (!running && !signals.Closing.WaitOne(0)) running = signals.Take(MomentWait);
             if (!running && !signals.Closing.WaitOne(0))
             {
                 NativeMethods.AllowSetForegroundWindow(-1); // Lets the running copy bring the browser forward.
@@ -35,6 +38,7 @@ namespace Powsy
                 // Left over from a copy that is gone.
                 signals.Open.Reset();
                 signals.Quit.Reset();
+                signals.Closing.Reset();
             }
 
             // A fault goes to the log below, not to .NET's own window with its long report.
@@ -75,7 +79,7 @@ namespace Powsy
         }
 
         /// <summary>Whether another process runs this very file.</summary>
-        private static bool AnyRunning(string file)
+        internal static bool AnyRunning(string file)
         {
             int self = Process.GetCurrentProcess().Id;
             // Windows can name one file two ways, the short way with "~" in it.

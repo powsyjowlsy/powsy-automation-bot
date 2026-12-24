@@ -134,6 +134,8 @@ async function layout(name, { plan = {}, port, answers = "", env = {}, realApp =
   const seen = (start) => lines(events).filter((line) => line.startsWith(start));
   return {
     folder,
+    /** The start of the names that copies of this one use to find each other. */
+    instance: `Local\\PowsyAutomationBot.${variables["POWSY_TEST_NAME"]}`,
     data,
     home: path.dirname(data),
     log: path.join(folder, "Powsy home", "logs", "powsy.log"),
@@ -247,6 +249,46 @@ const checks = {
     first.child.kill("SIGKILL");
     await gone(app.pid);
     assert.equal(s.ends().length, 1);
+  },
+
+  async "a start gives a message when the app before does not end, and Quit works while it waits"() {
+    const s = await layout("never ends", { plan: { mode: "hang" }, answers: "close", env: { POWSY_TEST_WAIT_MS: "1500" } });
+    const first = s.run();
+    await s.opened(1);
+    const [before] = s.starts();
+    first.child.kill("SIGKILL");
+    await first.done;
+    assert.equal(await s.run().done, 1);
+    assert.equal(s.starts().length, 1);
+    assert.equal(s.seen("message Powsy could not start, because the Powsy that was open before").length, 1);
+
+    const waiting = s.run([], { POWSY_TEST_WAIT_MS: "60000" });
+    await until("the start waits", () => s.seen("window StartingWindow").length === 3);
+    assert.equal(await s.quit({ POWSY_TEST_QUIT_MS: "1500" }), 1, "the app before still runs");
+    assert.equal(await waiting.done, 0);
+    assert.equal(s.starts().length, 1);
+    process.kill(before.pid);
+    await gone(before.pid);
+  },
+
+  async "a start at the moment --quit looks whether anything runs still opens Powsy"() {
+    const s = await layout("same moment");
+    // Holds what --quit holds for a moment, until the start has come far enough to look at it.
+    const script = `
+$mutex = New-Object System.Threading.Mutex($false, '${s.instance}.Running')
+$null = $mutex.WaitOne()
+[Console]::Out.WriteLine('held')
+$other = $null
+while (-not [System.Threading.EventWaitHandle]::TryOpenExisting('${s.instance}.Closing', [ref]$other)) { Start-Sleep -Milliseconds 1 }
+Start-Sleep -Milliseconds 100
+$mutex.ReleaseMutex()
+`;
+    const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    started.push(holder);
+    await once(holder.stdout, "data");
+    s.run();
+    await s.opened(1);
+    assert.equal(await s.quit(), 0);
   },
 
   async "--quit says so when something is still running"() {
@@ -363,6 +405,23 @@ const portChecks = {
     } finally {
       other?.close();
     }
+  },
+
+  async "a start after the launcher was killed waits until the app before is gone"() {
+    const s = await layout("after a kill", { plan: { stopDelay: 4000 }, port: "range" });
+    const first = s.run();
+    await s.opened(1);
+    const [before] = s.starts();
+    first.child.kill("SIGKILL");
+    await first.done;
+    const second = s.run();
+    // Both have the same data, so two of them may never run at the same moment.
+    await until("the second app started", () => s.starts().length === 2);
+    assert.equal(isRunning(before.pid), false, "the app before is gone when the next one starts");
+    await s.opened(2);
+    assert.equal(s.seen("window StartingWindow").length, 2, "one small window for each start");
+    assert.equal(second.child.exitCode, null);
+    assert.equal(await s.quit(), 0);
   },
 
   async "a set port that is taken gives a message, and no other port is tried"() {

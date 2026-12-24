@@ -832,8 +832,15 @@ describe("one thing at a time", () => {
   });
 
   it("asks once for two presses on Check again", async () => {
-    const [a, b] = await Promise.all([refresh(), refresh()]);
-    expect([a.statusCode, b.statusCode]).toEqual([200, 200]);
+    // The first is still asking when the second comes in. After it, asking again would be right.
+    const gate = deferred();
+    slow.set(STATUS[CLAUDE], gate.promise);
+    const came = vi.spyOn(connections, "refresh");
+    const both = Promise.all([refresh(), refresh()]);
+    await expect.poll(() => came.mock.calls.length).toBe(2);
+    await expect.poll(() => asked(STATUS[CLAUDE])).toBe(1);
+    gate.open();
+    expect((await both).map((r) => r.statusCode)).toEqual([200, 200]);
     expect(asked(STATUS[CLAUDE])).toBe(1);
     for (const engine of BOTH) expect(asked(QUOTA[engine])).toBe(1);
   });

@@ -89,8 +89,6 @@ The app is a local Fastify server with a React page. It uses no paid API keys, o
 
 No AI model runs on your computer. All AI work goes through your Claude plan and your Google AI plan.
 
-All stages run: upload, Loader checks, editing, review, Gemini listening, SEO captions, Scheduler, Bot Manager audit and the Hand to Claude package, with a live Bot log.
-
 ## Requirements to run from source
 
 | Tool | Notes |
@@ -180,7 +178,7 @@ The installed app keeps its data in `%LOCALAPPDATA%\Powsy Automation Bot\data` a
 
 - Listens on 127.0.0.1 only and rejects other Host headers.
 - Write requests need a same-origin `Origin` and a per-launch token.
-- External programs run with argument arrays, never through a shell, with timeouts and output caps.
+- External programs run with argument arrays, timeouts and output caps, not through a shell. Only the windows for signing in and installing a tool need one: their commands are fixed, and nothing from the page or from a video goes into them.
 - Bot settings are validated against the shared schemas before they are saved.
 - SQL is parameterised; schema changes only through numbered migrations, which never drop tables.
 - No API keys are stored.
