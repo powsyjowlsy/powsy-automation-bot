@@ -1,8 +1,27 @@
+import { mkdtempSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { childEnv, findExecutable, ProcessStartError, readEnv, runProcess } from "../src/proc/run.js";
+import { makeStandIn, removeStandInFolder } from "./standIn.js";
 
 const node = process.execPath;
+
+/** Every variable that could move the bill from the user's plans to something else. */
+const BILLING_VARS = [
+  "ANTHROPIC_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_PROFILE",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_SOMETHING_NEW",
+  "AGY_ADC_AUTH",
+];
 
 describe("childEnv", () => {
   it("drops ANTHROPIC_API_KEY in any letter case and keeps everything else", () => {
@@ -13,6 +32,20 @@ describe("childEnv", () => {
   it("also drops Gemini and Google API keys", () => {
     const out = childEnv({ GEMINI_API_KEY: "g", google_api_key: "k", GOOGLE_APPLICATION_CREDENTIALS_HINT: "kept", PATH: "/bin" });
     expect(out).toEqual({ GOOGLE_APPLICATION_CREDENTIALS_HINT: "kept", PATH: "/bin" });
+  });
+
+  it.each([...BILLING_VARS, "CLAUDE_CONFIG_DIR"])("drops %s in any letter case", (name) => {
+    const odd = name.replace(/../g, (two) => two.charAt(0).toLowerCase() + two.charAt(1)); // aNtHrOpIc...
+    expect(childEnv({ [name]: "a", [name.toLowerCase()]: "b", [odd]: "c", PATH: "/bin" })).toEqual({ PATH: "/bin" });
+  });
+
+  it("keeps variables that only look alike", () => {
+    const kept = { CLAUDE_CODE_USER: "a", MY_ANTHROPIC_BASE_URL: "b", AGY_ADC_AUTH_HINT: "c" };
+    expect(childEnv(kept)).toEqual(kept);
+  });
+
+  it("swaps an inherited Claude folder for the one it is given", () => {
+    expect(childEnv({ claude_config_dir: "/home/me/.claude", PATH: "/bin" }, "/data/claude-signin")).toEqual({ PATH: "/bin", CLAUDE_CONFIG_DIR: "/data/claude-signin" });
   });
 });
 
@@ -62,15 +95,15 @@ describe("runProcess", () => {
     expect(res.timedOut).toBe(false);
   });
 
-  it("never passes ANTHROPIC_API_KEY to the child", async () => {
-    const before = process.env["ANTHROPIC_API_KEY"];
-    process.env["ANTHROPIC_API_KEY"] = "sk-test-should-not-leak";
+  it("never passes a billing variable or the user's Claude folder to the child", async () => {
     try {
-      const res = await runProcess(node, { args: ["-e", "process.stdout.write(String(process.env.ANTHROPIC_API_KEY))"], timeoutMs: 10_000 });
-      expect(res.stdout).toBe("undefined");
+      for (const name of [...BILLING_VARS, "CLAUDE_CONFIG_DIR"]) vi.stubEnv(name, "should-not-leak");
+      vi.stubEnv("POWSY_TEST_KEPT", "kept");
+      const res = await runProcess(node, { args: ["-e", "process.stdout.write(JSON.stringify(process.env))"], timeoutMs: 10_000 });
+      expect(res.stdout).toContain("POWSY_TEST_KEPT");
+      expect(res.stdout).not.toContain("should-not-leak");
     } finally {
-      if (before === undefined) delete process.env["ANTHROPIC_API_KEY"];
-      else process.env["ANTHROPIC_API_KEY"] = before;
+      vi.unstubAllEnvs();
     }
   });
 
@@ -90,6 +123,54 @@ describe("runProcess", () => {
     expect(res.aborted).toBe(true);
   });
 
+  describe("when a tool leaves a helper behind that keeps its output open", () => {
+    /** Longer than the test waits, and it ends by itself if the test can't stop it. */
+    const HELPER = "setTimeout(() => {}, 8000)";
+    /** Prints the helper's process id, so the test can stop it. */
+    const tool = (then: string): string[] => [
+      "-e",
+      `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(HELPER)}], { detached: true, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] });
+       c.unref();
+       process.stdout.write(String(c.pid));
+       ${then}`,
+    ];
+    const ENDS = "";
+    const STAYS = "setInterval(() => {}, 1000);";
+
+    it.each([
+      ["the time limit, after the tool itself ended", ENDS, "timedOut", 0],
+      ["the time limit, while the tool still runs", STAYS, "timedOut", null],
+      ["a stop, after the tool itself ended", ENDS, "aborted", 0],
+      ["a stop, while the tool still runs", STAYS, "aborted", null],
+    ] as const)("holds %s", async (_what, then, why, exitCode) => {
+      const stop = new AbortController();
+      const begin = performance.now();
+      if (why === "aborted") {
+        setTimeout(() => {
+          stop.abort();
+        }, 1000);
+      }
+      const res = await runProcess(node, { args: tool(then), timeoutMs: why === "timedOut" ? 1000 : 60_000, signal: stop.signal });
+      const took = performance.now() - begin;
+      const helper = Number(res.stdout);
+      expect(helper).toBeGreaterThan(0);
+      try {
+        // Still there, so it was not its end that the answer waited for.
+        expect(() => process.kill(helper, 0)).not.toThrow();
+        expect(took).toBeLessThan(5000);
+        expect(res[why]).toBe(true);
+        if (exitCode !== null) expect(res.exitCode).toBe(exitCode);
+      } finally {
+        try {
+          process.kill(helper);
+        } catch (err) {
+          // It ended by itself.
+          expect(err).toMatchObject({ code: "ESRCH" });
+        }
+      }
+    }, 20_000);
+  });
+
   it("caps output and reports truncation", async () => {
     const res = await runProcess(node, { args: ["-e", "process.stdout.write('x'.repeat(5000))"], timeoutMs: 10_000, maxOutputBytes: 100 });
     expect(res.stdout.length).toBe(100);
@@ -100,5 +181,32 @@ describe("runProcess", () => {
     await expect(runProcess(path.join(path.dirname(node), "definitely-not-here-xyz"), { args: [], timeoutMs: 5_000 })).rejects.toBeInstanceOf(
       ProcessStartError,
     );
+  });
+});
+
+describe("starting Claude", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "powsy-run-"));
+  });
+  afterEach(() => {
+    removeStandInFolder(dir);
+  });
+
+  const PRINT_FOLDER = ["-e", "process.stdout.write(String(process.env.CLAUDE_CONFIG_DIR))"];
+
+  it("refuses to start a program called claude without the app's own folder", async () => {
+    const claude = makeStandIn(dir, "claude");
+    await expect(runProcess(claude, { args: PRINT_FOLDER, timeoutMs: 10_000 })).rejects.toThrow(/own folder/);
+    await expect(runProcess(claude, { args: PRINT_FOLDER, timeoutMs: 10_000, env: childEnv(process.env) })).rejects.toThrow(/own folder/);
+    // Refused before the program is looked at, whatever the spelling.
+    await expect(runProcess(path.join(dir, "CLAUDE.EXE"), { args: [], timeoutMs: 10_000 })).rejects.toThrow(/own folder/);
+  });
+
+  it("starts it with the folder it is given", async () => {
+    const claude = makeStandIn(dir, "claude");
+    const folder = path.join(dir, "claude-signin");
+    const res = await runProcess(claude, { args: PRINT_FOLDER, timeoutMs: 10_000, env: childEnv(process.env, folder) });
+    expect(res.stdout).toBe(folder);
   });
 });

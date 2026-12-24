@@ -1,4 +1,4 @@
-import type { PipelineEvent } from "@powsy/shared";
+import type { EngineReport, PipelineEvent } from "@powsy/shared";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type Api, type StoredVideo } from "../src/api";
 import { createAppStore } from "../src/store/useAppStore";
@@ -102,6 +102,44 @@ describe("batch actions", () => {
     await store.getState().runBatch();
     expect(startBatch).toHaveBeenCalledWith(undefined);
     expect(store.getState()).toMatchObject({ batch: null, batchBusy: false, batchError: "No videos are waiting. Drop some videos in first." });
+  });
+
+  it("reads what the server found about the engines when it refuses, because it checked them first", async () => {
+    const engines = { ready: false } as EngineReport;
+    const startBatch = vi.fn(() => Promise.reject(new ApiError("Usage credits (also called extra usage) are on in Claude.", 409)));
+    const fetchEngines = vi.fn<Api["fetchEngines"]>(() => Promise.resolve(engines));
+    const store = createAppStore(fakeApi({ startBatch, fetchEngines }));
+    await store.getState().runBatch();
+    expect(fetchEngines).toHaveBeenCalledWith("cached");
+    expect(store.getState()).toMatchObject({ engines, enginesError: null, batchError: "Usage credits (also called extra usage) are on in Claude." });
+  });
+
+  it("keeps the reason for the refusal when the engines can't be read after it", async () => {
+    const startBatch = vi.fn(() => Promise.reject(new ApiError("No videos are waiting.", 409)));
+    const fetchEngines = vi.fn<Api["fetchEngines"]>(() => Promise.reject(new ApiError("Can't reach the Powsy server.", 0)));
+    const store = createAppStore(fakeApi({ startBatch, fetchEngines }));
+    await store.getState().runBatch();
+    expect(store.getState()).toMatchObject({ batchBusy: false, batchError: "No videos are waiting." });
+  });
+});
+
+describe("reading the batch", () => {
+  it("takes its own error away once the batch can be read again", async () => {
+    const fetchBatches = vi.fn<Api["fetchBatches"]>().mockRejectedValueOnce(new ApiError("Can't reach the Powsy server.", 0)).mockResolvedValue([]);
+    const store = createAppStore(fakeApi({ fetchBatches }));
+    await store.getState().refreshBatch();
+    expect(store.getState().batchError).toBe("Can't reach the Powsy server.");
+    await store.getState().refreshBatch();
+    expect(store.getState().batchError).toBeNull();
+  });
+
+  it("keeps the reason why a batch was refused", async () => {
+    const startBatch = vi.fn(() => Promise.reject(new ApiError("No videos are waiting.", 409)));
+    const fetchBatches = vi.fn(() => Promise.resolve([]));
+    const store = createAppStore(fakeApi({ startBatch, fetchBatches }));
+    await store.getState().runBatch([]);
+    await store.getState().refreshBatch();
+    expect(store.getState().batchError).toBe("No videos are waiting.");
   });
 });
 

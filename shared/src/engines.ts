@@ -3,9 +3,9 @@ import { z } from "zod";
 /**
  * AI engines the app can run a bot on. Both are signed-in local CLIs that use a
  * subscription, never an API key.
- * - claude-cli: Claude Code (`claude -p`) on a Claude Pro login. The default.
- * - antigravity-cli: Antigravity CLI (`agy -p`) on a Google AI Pro login. Experimental.
- *   Gemini CLI is not an option: it stopped serving Google AI Pro on 2026-06-18.
+ * - claude-cli: Claude Code (`claude -p`) on the user's Claude plan. The default.
+ * - antigravity-cli: Antigravity CLI (`agy -p`) on the user's Google AI plan. Experimental.
+ *   Gemini CLI is not an option: it stopped serving personal Google AI plans on 2026-06-18.
  */
 export const ENGINE_IDS = ["claude-cli", "antigravity-cli"] as const;
 export const EngineIdSchema = z.enum(ENGINE_IDS);
@@ -32,6 +32,7 @@ export const ENGINE_CHECK_IDS = [
   "api-keys-env",
   "claude-installed",
   "claude-login",
+  "claude-extra-usage",
   "antigravity",
   "ffmpeg",
   "ffprobe",

@@ -3,11 +3,13 @@ import { BatchPanel } from "./batch/BatchPanel";
 import { BotLog } from "./components/BotLog";
 import { DropOverlay } from "./components/DropOverlay";
 import { EnginesModal } from "./components/EnginesModal";
+import { HoldBanner } from "./components/HoldBanner";
 import { HowToUseModal } from "./components/HowToUseModal";
 import { SetupGuideModal } from "./components/SetupGuideModal";
 import { TopBar } from "./components/TopBar";
 import { OfficeView } from "./office/OfficeView";
 import { BotSettingsModal } from "./panels/BotSettingsModal";
+import { connectConnections } from "./store/connectionSync";
 import { browserEventSource, connectLogStream } from "./store/logStream";
 import { appStore, useAppStore } from "./store/useAppStore";
 import { applyTheme, saveTheme, type Theme } from "./theme";
@@ -41,13 +43,19 @@ export function App({ initialTheme }: { readonly initialTheme: Theme }): ReactEl
 
   useEffect(() => {
     void appStore.getState().loadAll();
-    return connectLogStream(appStore, browserEventSource);
+    const stopSync = connectConnections(appStore);
+    const stopLog = connectLogStream(appStore, browserEventSource);
+    return () => {
+      stopSync();
+      stopLog();
+    };
   }, []);
 
   return (
     <div className="page">
       <TopBar theme={theme} onThemeChange={changeTheme} />
       <main className="content">
+        <HoldBanner />
         {view === "office" ? <OfficeView /> : <CanvasView />}
         <div className="work-grid">
           <VideosCard />

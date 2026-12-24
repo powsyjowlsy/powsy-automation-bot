@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { AppVersion } from "./AppVersion";
 import { Modal } from "./Modal";
 
 export function HowToUseModal({ onClosed }: { readonly onClosed: () => void }): ReactElement {
@@ -13,7 +14,8 @@ export function HowToUseModal({ onClosed }: { readonly onClosed: () => void }): 
           <li>When the batch is done and the audit passes, press Hand to Claude. Copy the prompt into Claude in Chrome; it uploads and schedules each post and asks you before any sign-in, payment or new terms.</li>
           <li>After Claude has uploaded them, press Mark as handed so the posts aren&apos;t offered again.</li>
         </ol>
-        <p className="muted">A video usually takes 3 AI calls on your subscriptions, plus one for each re-edit. The Bot Manager stops a batch at its AI call budget (40 by default). Your original videos are never changed.</p>
+        <p className="muted">A video usually takes 3 AI calls on your Claude plan or your Google AI plan, plus one for each re-edit. The Bot Manager stops a batch at its AI call budget (40 by default). Your original videos are never changed.</p>
+        <AppVersion />
       </div>
     </Modal>
   );

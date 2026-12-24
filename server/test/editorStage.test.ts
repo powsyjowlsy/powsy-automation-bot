@@ -22,7 +22,6 @@ const SPEECH = {
     { startSec: 7, endSec: 9, text: "Ninety nine pesos lang" },
   ],
 };
-const SIGNED_OUT = result({ exitCode: 1, stderr: "Not logged in. Run agy login." });
 
 let h: Harness;
 
@@ -332,10 +331,11 @@ describe("burned captions", () => {
 
   it("stops asking Gemini for the whole batch when it can't start", async () => {
     captionsOn();
-    h.agy = () => SIGNED_OUT;
+    // Paid credits were switched on after the last check.
+    h.agySettings = JSON.stringify({ useG1Credits: true });
     const id = await load();
     await runBatch(id);
-    expect(callsTo("agy")).toHaveLength(1);
+    expect(callsTo("agy")).toEqual([]);
     expect(outcome(id)).toEqual({ clip: true, wanted: true, burned: false, notes: ["Captions were left out: Gemini isn't ready."] });
     expect(editorLog(id).some((l) => l.startsWith("warning: Gemini couldn't start:"))).toBe(true);
   });

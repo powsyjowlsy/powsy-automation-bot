@@ -1,7 +1,10 @@
-import type { BotId, CliCallOutcome, EngineId, EngineReport } from "@powsy/shared";
+import type { BotId, CliCallOutcome, EngineId, EngineReport, Hold } from "@powsy/shared";
 import type { Db } from "../db/database.js";
-import { readAgyCredits } from "./agyConfig.js";
-import { callEngineOnce, type EngineRequest, type EngineRunDeps, type EngineUsage } from "./cli.js";
+import { readAgyBilling } from "./agyConfig.js";
+import type { ClaudeStarter } from "./claudeStart.js";
+import { EXTRA_USAGE_ON, type ClaudeUsage } from "./claudeUsage.js";
+import { NOT_SIGNED_IN, callEngineOnce, type EngineAttempt, type EngineRequest, type EngineRunDeps, type EngineUsage, type ToolStart } from "./cli.js";
+import { saysSignedOut } from "./detect.js";
 
 /*
  * The quota guard. Every AI CLI call, retries included, first claims one unit of its
@@ -29,7 +32,32 @@ export class QuotaError extends Error {
   }
 }
 
-/** A failure that more tries won't fix without the user: sign-in, credits switch, missing CLI. */
+/**
+ * All work has to wait until the user has done something. So this is not an EngineSetupError:
+ * code that goes on without an engine must let it through. `counted` is false when a check
+ * found it, so that no call was taken from the batch's budget.
+ */
+export class WorkPausedError extends Error {
+  constructor(
+    message: string,
+    readonly reason: Hold["reason"],
+    readonly engine: EngineId,
+    readonly counted: boolean,
+  ) {
+    super(message);
+    this.name = "WorkPausedError";
+  }
+}
+
+/** The engine found nobody signed in. */
+export class SignInLostError extends WorkPausedError {
+  constructor(message: string, engine: EngineId, counted = true) {
+    super(message, "sign-in-lost", engine, counted);
+    this.name = "SignInLostError";
+  }
+}
+
+/** A failure that more tries won't fix without the user: credits switch, missing CLI. */
 export class EngineSetupError extends Error {
   constructor(message: string) {
     super(message);
@@ -53,6 +81,11 @@ export function claimCliCall(db: Db, batchId: string): boolean {
     .prepare("UPDATE batches SET cli_calls_used = cli_calls_used + 1 WHERE id = ? AND cli_calls_used < cli_calls_budget")
     .run(batchId);
   return Number(res.changes) === 1;
+}
+
+/** Returns the unit of a call that could do nothing, because nobody was signed in. */
+export function giveBackCliCall(db: Db, batchId: string): void {
+  db.prepare("UPDATE batches SET cli_calls_used = max(cli_calls_used - 1, 0) WHERE id = ?").run(batchId);
 }
 
 export interface CallRecord {
@@ -88,6 +121,8 @@ export function recordCliCall(db: Db, r: CallRecord): void {
 export interface EngineCallDeps extends EngineRunDeps {
   readonly db: Db;
   readonly findExecutable: (name: string) => Promise<string | null>;
+  readonly claudeStart: ClaudeStarter;
+  readonly claudeUsage: Pick<ClaudeUsage, "ensure">;
   readonly readTextFile: (file: string) => Promise<string>;
   readonly homeDir: string;
   readonly platform: NodeJS.Platform;
@@ -104,7 +139,16 @@ export interface CallContext {
   readonly onRetry?: (message: string) => void;
 }
 
-const EXECUTABLE: Readonly<Record<EngineId, string>> = { "claude-cli": "claude", "antigravity-cli": "agy" };
+async function findEngine(deps: EngineCallDeps, engine: EngineId): Promise<ToolStart> {
+  if (engine === "claude-cli") {
+    const claude = await deps.claudeStart();
+    if (claude === null) throw new EngineSetupError("Claude Code was not found on this computer.");
+    return claude;
+  }
+  const agy = await deps.findExecutable("agy");
+  if (agy === null) throw new EngineSetupError("Antigravity CLI was not found on this computer.");
+  return { command: agy };
+}
 
 /** 2 s, 4 s, 8 s... plus up to 1 s of jitter, capped at 30 s. */
 export function retryDelayMs(attempt: number, random: () => number = Math.random): number {
@@ -123,21 +167,34 @@ export function chooseEngine(assigned: EngineId, report: EngineReport): { engine
 }
 
 /**
- * Calls an engine with retries, budget and ledger. Throws BudgetExhaustedError,
- * QuotaError, EngineSetupError or EngineFailedError; returns the checked answer.
+ * One call. A tool can say in words the app doesn't know that nobody is signed in, or wait
+ * for a sign-in until the time is up. So after a failure it is asked for its status, which is free.
+ */
+async function callOnce<T>(deps: EngineCallDeps, tool: ToolStart, req: EngineRequest<T>): Promise<EngineAttempt<T>> {
+  const res = await callEngineOnce(deps, tool, req);
+  if (res.ok || res.answered || res.outcome === "auth" || res.outcome === "quota" || req.signal?.aborted === true) return res;
+  if (!(await saysSignedOut(deps.run, req.engine, tool, req.signal))) return res;
+  return { ...res, outcome: "auth", message: NOT_SIGNED_IN, retryable: false };
+}
+
+/**
+ * Calls an engine with retries, budget and ledger. Throws BudgetExhaustedError, QuotaError,
+ * WorkPausedError, EngineSetupError or EngineFailedError; returns the checked answer.
  */
 export async function callEngine<T>(deps: EngineCallDeps, ctx: CallContext, req: EngineRequest<T>): Promise<T> {
-  const exe = await deps.findExecutable(EXECUTABLE[req.engine]);
-  if (exe === null) throw new EngineSetupError(`${EXECUTABLE[req.engine]} was not found on PATH.`);
+  const stopped = (): boolean => req.signal?.aborted === true;
+  const tool = await findEngine(deps, req.engine);
 
   for (let attempt = 0; ; attempt++) {
-    // Checked before every agy call, not just at startup: the setting can change any time.
+    // Checked before every call, not just at startup: the settings can change any time.
     if (req.engine === "antigravity-cli") {
-      const credits = await readAgyCredits(deps.readTextFile, deps.homeDir, deps.platform);
-      if (credits.state !== "off") {
-        throw new EngineSetupError("Antigravity's Use AI Credits setting is not confirmed off, so Gemini was not called.");
-      }
+      const billing = await readAgyBilling(deps.readTextFile, deps.homeDir, deps.platform);
+      if (billing.state !== "off") throw new EngineSetupError(`${billing.reason} Gemini was not called.`);
+    } else if ((await deps.claudeUsage.ensure(req.signal)) === "on") {
+      throw new WorkPausedError(`${EXTRA_USAGE_ON.problem} Claude was not called.`, "extra-usage", "claude-cli", false);
     }
+    // Asking Claude takes a moment, and the app can be closed in it.
+    if (stopped()) throw new EngineFailedError("Stopped because the app is shutting down.", "failed");
     if (!claimCliCall(deps.db, ctx.batchId)) {
       const row = deps.db.prepare("SELECT cli_calls_budget AS b FROM batches WHERE id = ?").get(ctx.batchId);
       const budget = typeof row?.["b"] === "number" ? row["b"] : 0;
@@ -145,7 +202,7 @@ export async function callEngine<T>(deps: EngineCallDeps, ctx: CallContext, req:
     }
 
     const startedAt = deps.now();
-    const res = await callEngineOnce(deps, exe, req);
+    const res = await callOnce(deps, tool, req);
     recordCliCall(deps.db, {
       batchId: ctx.batchId,
       bot: ctx.bot,
@@ -160,8 +217,8 @@ export async function callEngine<T>(deps: EngineCallDeps, ctx: CallContext, req:
     if (res.ok) return res.value;
 
     if (res.outcome === "quota") throw new QuotaError(res.message, req.engine, res.resetAt);
-    if (res.outcome === "auth") throw new EngineSetupError(res.message);
-    if (!res.retryable || attempt >= ctx.maxRetries || req.signal?.aborted === true) {
+    if (res.outcome === "auth") throw new SignInLostError(res.message, req.engine);
+    if (!res.retryable || attempt >= ctx.maxRetries || stopped()) {
       throw new EngineFailedError(res.message, res.outcome);
     }
     ctx.onRetry?.(`Try ${attempt + 1} failed (${res.message}). Trying again.`);

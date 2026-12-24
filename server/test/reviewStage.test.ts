@@ -14,7 +14,6 @@ import { REVIEW_PASS, UNDERSTOOD, agyOk, createHarness, isReview, promptOf, read
 
 const SOFTER = { verdict: "revise", problems: [{ code: "choppy-cuts", message: "The cuts feel rushed." }], change: { trim: "softer", startAtSec: 0, captions: "keep" } };
 const NO_CUTS = { ...SOFTER, change: { ...SOFTER.change, trim: "off" } };
-const SIGNED_OUT = result({ exitCode: 1, stderr: "Not logged in. Run agy login." });
 const QUOTA = result({ exitCode: 1, stderr: "Resource exhausted: quota" });
 
 let h: Harness;
@@ -293,16 +292,15 @@ describe("which engine reviews", () => {
 
   it("hands over to Claude once when Gemini can't start", async () => {
     rvs({ assignedEngine: "antigravity-cli" });
-    h.review = (call) => (call.command === "/bin/agy" ? SIGNED_OUT : reviewOk(call, REVIEW_PASS));
+    h.agySettings = JSON.stringify({ useG1Credits: true });
     const id = await load();
     await runBatch(id);
-    expect(reviews().map((c) => c.command)).toEqual(["/bin/agy", "/bin/claude"]);
+    expect(reviews().map((c) => c.command)).toEqual(["/bin/claude"]);
     expect(edits(id)[0]?.review).toMatchObject({ outcome: "passed", engine: "claude-cli" });
     expect(log(id).some((l) => l.startsWith("rvs warning: Gemini couldn't start:"))).toBe(true);
   });
 
   it.each([
-    ["Claude is signed out", "claude-cli", SIGNED_OUT, 1],
     ["Claude keeps failing", "claude-cli", result({ timedOut: true, exitCode: null }), DEFAULT_MANAGER.maxRetriesPerBot + 1],
     ["Gemini keeps failing", "antigravity-cli", result({ timedOut: true, exitCode: null }), DEFAULT_MANAGER.maxRetriesPerBot + 1],
   ] as const)("lets the clip go on unreviewed when %s", async (_what, assignedEngine, failure, calls) => {
@@ -316,6 +314,21 @@ describe("which engine reviews", () => {
     expect(h.pipeline.mustGetBatch(batchId).state).toBe("done");
     expect(getVideo(h.db, id)?.status).toBe("ready");
     expect(log(id).at(-1)).toMatch(/^rvs warning: This clip could not be reviewed: ./);
+  });
+
+  it("lets the clip go on unreviewed when Claude Code is gone", async () => {
+    const id = await load();
+    await h.pipeline.startBatch([id]);
+    const worker = newWorker();
+    await worker.runOnce();
+    await worker.runOnce();
+    h.missing.add("claude");
+    await worker.runOnce();
+    h.missing.delete("claude");
+    await drain();
+    expect(reviews()).toEqual([]);
+    expect(edits(id)[0]?.review?.outcome).toBe("unreviewed");
+    expect(getVideo(h.db, id)?.status).toBe("ready");
   });
 
   it("lets the clip go on unreviewed when no still frame can be taken", async () => {

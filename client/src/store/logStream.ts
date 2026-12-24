@@ -48,6 +48,8 @@ export function connectLogStream(store: StoreApi<AppState>, open: EventSourceFac
       const s = store.getState();
       void s.refreshBatch();
       void s.refreshVideos();
+      // A lost sign-in pauses all work, and the Bot log is how the page hears of it.
+      void s.loadConnections();
     }, REFETCH_DEBOUNCE_MS);
   };
 

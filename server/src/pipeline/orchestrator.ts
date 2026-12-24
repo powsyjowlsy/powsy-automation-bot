@@ -7,6 +7,8 @@ import {
   type BatchStage,
   type BotParamsMap,
   type ClaudeHandoffPayload,
+  type EngineCheckId,
+  type EngineReport,
   type Platform,
   type PostingParams,
 } from "@powsy/shared";
@@ -41,6 +43,8 @@ import { loadAppSettings } from "../settings/appSettings.js";
 import { loadAllBotParams, loadBotSettings } from "../settings/botSettings.js";
 import { batchVideoIds, createBatch, getBatch, setBatchAudit, setBatchProgress } from "./batches.js";
 import { runEditor } from "./editorStage.js";
+import { hasUnfinishedWork, pauseIfGeminiLost, setCountsOnGemini } from "./geminiUse.js";
+import { clearHold, holdMessage, loadHold, sameHold } from "./hold.js";
 import { occupiedSlots, postsForVideos, upsertPlannedPost, markHanded } from "./posts.js";
 import { enqueueJob, jobsForBatch, videosWithActiveJobs, type Job } from "./queue.js";
 import { closeOpenReview, runReview } from "./reviewStage.js";
@@ -75,6 +79,11 @@ const NEXT_STAGE: Readonly<Record<BatchStage, BatchStage>> = {
   finished: "finished",
 };
 
+/** The engine checks that can keep Claude from working. */
+const CLAUDE_CHECKS: ReadonlySet<EngineCheckId> = new Set(["api-keys-env", "claude-installed", "claude-login", "claude-extra-usage"]);
+/** The ones that keep work from being billed apart from the plans. Each says itself what to do. */
+const BILLING_CHECKS: ReadonlySet<EngineCheckId> = new Set(["api-keys-env", "claude-extra-usage"]);
+
 const PER_VIDEO: ReadonlySet<BatchStage> = new Set(["loader", "editor", "rvs", "seo"]);
 
 export function enabledPlatforms(posting: PostingParams): Platform[] {
@@ -94,19 +103,34 @@ export class Pipeline {
 
   /* ---------- Batches ---------- */
 
+  private refuseDuringHold(): void {
+    const hold = loadHold(this.deps.db, this.deps.now());
+    if (hold !== null) throw new PipelineRequestError(409, `${holdMessage(hold)} Press Resume first.`);
+  }
+
+  /** A new check, not the last one: a sign-in can be lost, and usage credits turned on, at any time. */
+  private async checkBeforeWork(): Promise<EngineReport> {
+    const report = await this.deps.engines.run({ deep: false });
+    await this.deps.claudeUsage.ensure();
+    return this.deps.engines.latest() ?? report;
+  }
+
   async startBatch(requested: readonly string[] | undefined): Promise<Batch> {
     const { db } = this.deps;
-    const report = await this.understanding.engineReport();
-    const keys = report.checks.find((c) => c.id === "api-keys-env");
-    if (keys?.status === "fail") throw new PipelineRequestError(409, `${keys.detail} ${keys.fix ?? ""}`.trim());
+    this.refuseDuringHold();
+    const report = await this.checkBeforeWork();
+    const billed = report.checks.find((c) => c.status === "fail" && BILLING_CHECKS.has(c.id));
+    if (billed !== undefined) throw new PipelineRequestError(409, `${billed.detail} ${billed.fix ?? ""}`.trim());
     if (!report.ready) throw new PipelineRequestError(409, "The engine check found problems. Fix them on the AI Engines card, then run again.");
 
-    // Before the videos are looked at: from there on nothing may wait, or two starts at
-    // once could both take the same video.
+    // Before the hold and the videos are looked at: from there on nothing may wait, or two
+    // starts at once could both take the same video.
     const editor = loadBotSettings(db, "editor").params;
     const watermark = editor.enabled && editor.watermarkPath !== null ? await watermarkProblem(editor.watermarkPath) : null;
     if (watermark !== null) throw new PipelineRequestError(409, watermark);
 
+    // Work can have been paused while the checks ran.
+    this.refuseDuringHold();
     const busy = videosWithActiveJobs(db);
     let videoIds: string[];
     if (requested === undefined) {
@@ -128,6 +152,7 @@ export class Pipeline {
     const params = loadAllBotParams(db);
     if (enabledPlatforms(params.posting).length === 0) throw new PipelineRequestError(400, "Turn on at least one platform in Posting settings.");
     const now = this.deps.now();
+    if (!hasUnfinishedWork(db)) setCountsOnGemini(db, report.engines["antigravity-cli"], now);
     // A video picked again after it failed starts over, so the Loader takes it.
     const retried = videoIds.map((v) => getVideo(db, v)).filter((v): v is StoredVideo => v?.status === "failed");
     for (const v of retried) setVideoStatus(db, v.id, "queued", now);
@@ -144,6 +169,32 @@ export class Pipeline {
     setBatchProgress(this.deps.db, id, batch.stage, "running", this.deps.now());
     this.enqueueStage(id, batch.stage);
     return this.mustGetBatch(id);
+  }
+
+  /**
+   * Resume: ends the hold once a new check finds Claude ready. After a pause for Gemini it may
+   * still be signed out; Claude then does its work, as whenever Gemini isn't ready. After a
+   * pause for Claude, a Gemini that was lost too pauses the work again, because nobody was told
+   * of it yet. Wake the worker after it.
+   */
+  async releaseHold(): Promise<void> {
+    const { db } = this.deps;
+    const hold = loadHold(db, this.deps.now());
+    if (hold === null) return;
+    const report = await this.checkBeforeWork();
+    if (!report.engines["claude-cli"]) {
+      const problem = report.checks.find((c) => c.status === "fail" && CLAUDE_CHECKS.has(c.id));
+      throw new PipelineRequestError(409, `Claude isn't ready, so work stays paused. ${problem?.detail ?? ""}`.trim());
+    }
+
+    const current = loadHold(db, this.deps.now());
+    // Another tab pressed Resume as well.
+    if (current === null) return;
+    if (!sameHold(hold, current)) throw new PipelineRequestError(409, "Work was paused again while the check ran. Press Resume again when you are ready.");
+    if (current.engine === "antigravity-cli") setCountsOnGemini(db, report.engines["antigravity-cli"], this.deps.now());
+    clearHold(db);
+    if (pauseIfGeminiLost(db, this.deps.engines.accounts(), this.deps.now())) return;
+    this.log("system", "info", null, "Work goes on.");
   }
 
   mustGetBatch(id: string): Batch {

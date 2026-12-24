@@ -1,6 +1,6 @@
 import type { LogLevel, LogSource } from "@powsy/shared";
 import type { StoredKind } from "../db/botLog.js";
-import type { EngineMonitor } from "../engines/detect.js";
+import type { AccountMonitor } from "../engines/detect.js";
 import type { EngineCallDeps } from "../engines/engineCalls.js";
 import { MediaError } from "../media/probe.js";
 
@@ -9,7 +9,7 @@ import { MediaError } from "../media/probe.js";
 export interface PipelineDeps extends EngineCallDeps {
   readonly dataDir: string;
   readonly fileExists: (file: string) => Promise<boolean>;
-  readonly engines: EngineMonitor;
+  readonly engines: AccountMonitor;
 }
 
 /** Writes a Bot log line. `kind` null writes a note: a line that changes no bot's state. */

@@ -88,6 +88,15 @@ export function parkJob(db: Db, id: string, runAfter: Date, error: string, now: 
   );
 }
 
+/** Puts a job back as if it had not been taken. */
+export function requeueJob(db: Db, id: string, error: string, now: Date): void {
+  db.prepare("UPDATE jobs SET state = 'queued', attempts = max(attempts - 1, 0), run_after = NULL, lease_until = NULL, last_error = ?, updated_at = ? WHERE id = ?").run(
+    clipError(error),
+    now.toISOString(),
+    id,
+  );
+}
+
 /** Tries again later; the attempt still counts. */
 export function retryJobLater(db: Db, id: string, runAfter: Date, error: string, now: Date): void {
   db.prepare("UPDATE jobs SET state = 'queued', run_after = ?, lease_until = NULL, last_error = ?, updated_at = ? WHERE id = ?").run(
@@ -124,4 +133,9 @@ export function videosWithActiveJobs(db: Db): Set<string> {
     .array(z.object({ video_id: z.string() }))
     .parse(db.prepare("SELECT DISTINCT video_id FROM jobs WHERE video_id IS NOT NULL AND state IN ('queued','running','parked')").all());
   return new Set(rows.map((r) => r.video_id));
+}
+
+/** True while a batch still has work to do, also when that work is waiting for quota. */
+export function hasOpenJobs(db: Db): boolean {
+  return db.prepare("SELECT 1 FROM jobs WHERE state IN ('queued','running','parked') LIMIT 1").get() !== undefined;
 }

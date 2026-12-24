@@ -1,12 +1,12 @@
 import type { CliCallOutcome, EngineId } from "@powsy/shared";
 import { z } from "zod";
-import type { RunOptions, RunResult } from "../proc/run.js";
+import type { ChildEnv, RunOptions, RunResult } from "../proc/run.js";
 
 /*
  * One-shot calls to the two subscription CLIs. Both are asked for JSON that matches
  * a JSON Schema, and the answer is checked again with zod before anyone uses it.
  *
- * claude -p (Claude Pro). Kept lean so each call costs ~9k input tokens instead of
+ * claude -p (the user's Claude plan). Kept lean so each call costs ~9k input tokens instead of
  * loading the user's own hooks, MCP servers, skills and CLAUDE.md:
  *   --tools ""            no tools, unless the call must look at image files (Read)
  *   --strict-mcp-config   no MCP servers
@@ -14,7 +14,7 @@ import type { RunOptions, RunResult } from "../proc/run.js";
  *   --setting-sources project, run from an empty app-owned folder: no user settings or hooks
  * Never --bare: it skips the subscription login.
  *
- * agy -p --no-server (Google AI Pro, experimental). --no-server stops agy attaching to
+ * agy -p --no-server (the user's Google AI plan, experimental). --no-server stops agy attaching to
  * the Antigravity app's shared server, which hangs. agy loads every installed plugin
  * on each call (about 32k tokens) and has no per-call switch to stop that.
  */
@@ -44,6 +44,8 @@ export type EngineAttempt<T> =
       readonly ok: false;
       readonly outcome: Exclude<CliCallOutcome, "ok">;
       readonly message: string;
+      /** The CLI did its work, but the answer has the wrong shape. */
+      readonly answered: boolean;
       /** Worth trying again with the same request. Quota and sign-in problems are not. */
       readonly retryable: boolean;
       /** When the subscription quota resets, if the CLI said. */
@@ -51,6 +53,12 @@ export type EngineAttempt<T> =
       readonly usage: EngineUsage;
       readonly durationMs: number;
     };
+
+/** The program to start. A `ClaudeStart` fits; Claude can't be started without its variables. */
+export interface ToolStart {
+  readonly command: string;
+  readonly env?: ChildEnv;
+}
 
 export interface EngineRunDeps {
   readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
@@ -135,17 +143,22 @@ const AgyOutputSchema = z
   })
   .loose();
 
-const AUTH_RE = /not logged in|please run \/login|log ?in again|sign ?in again|invalid api key|unauthori[sz]ed|authentication (?:failed|error)|\b401\b/i;
+/** The message of every call that found nobody signed in. */
+export const NOT_SIGNED_IN = "The CLI is not signed in.";
+
+const AUTH_RE =
+  /not (?:logged|signed) in|please run \/login|log ?in (?:again|expired)|sign ?in again|invalid api key|unauthori[sz]ed|failed to authenticate|authentication (?:failed|error|required)|\b401\b/i;
 const QUOTA_RE = /usage limit|limit reached|hit your limit|quota|rate.?limit|resource.?exhausted|too many requests|\b429\b/i;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const LINK_RE = /https?:\/\/[^\s"'<>]+/gi;
 
-/** Short, single-line and without email addresses, for logs and the call ledger. */
+/** Short, single-line and without email addresses or links, for logs and the call ledger. */
 export function tidyMessage(text: string): string {
-  const clean = text.replace(EMAIL_RE, "[email]").replace(/\s+/g, " ").trim();
+  const clean = text.replace(LINK_RE, "[link]").replace(EMAIL_RE, "[email]").replace(/\s+/g, " ").trim();
   return clean.length > 300 ? `${clean.slice(0, 297)}...` : clean;
 }
 
-/** Claude prints "usage limit reached|<unix seconds>" when the Pro quota runs out. */
+/** Claude prints "usage limit reached|<unix seconds>" when the plan's quota runs out. */
 export function parseResetAt(text: string, now: Date): Date | null {
   const m = /\|(\d{10})\b/.exec(text);
   if (m?.[1] === undefined) return null;
@@ -182,6 +195,8 @@ interface Parsed {
   readonly succeeded: boolean;
   readonly structured: unknown;
   readonly errorText: string;
+  /** The service's own error number, such as 529. */
+  readonly errorStatus: number | null;
   readonly usage: EngineUsage;
 }
 
@@ -195,6 +210,7 @@ function parseOutput(engine: EngineId, stdout: string): Parsed | null {
       succeeded: !d.is_error && d.subtype === "success",
       structured: d.structured_output,
       errorText: `${d.subtype} ${d.result ?? ""} ${d.api_error_status ?? ""}`,
+      errorStatus: typeof d.api_error_status === "number" ? d.api_error_status : null,
       usage: {
         inputTokens: sum(d.usage?.input_tokens, d.usage?.cache_creation_input_tokens, d.usage?.cache_read_input_tokens),
         outputTokens: d.usage?.output_tokens ?? null,
@@ -210,6 +226,7 @@ function parseOutput(engine: EngineId, stdout: string): Parsed | null {
     // Some agy versions may leave structured_output out and put the JSON in response.
     structured: d.structured_output ?? (typeof d.response === "string" ? parseJson(d.response) : undefined),
     errorText: `${d.status} ${errorText(d.error)}`,
+    errorStatus: null,
     usage: {
       inputTokens: sum(d.usage?.input_tokens, d.usage?.cache_read_tokens),
       outputTokens: d.usage?.output_tokens ?? null,
@@ -218,7 +235,7 @@ function parseOutput(engine: EngineId, stdout: string): Parsed | null {
 }
 
 /** Runs one call. Never throws for CLI problems; they come back as a failed attempt. */
-export async function callEngineOnce<T>(deps: EngineRunDeps, exe: string, req: EngineRequest<T>): Promise<EngineAttempt<T>> {
+export async function callEngineOnce<T>(deps: EngineRunDeps, tool: ToolStart, req: EngineRequest<T>): Promise<EngineAttempt<T>> {
   const started = deps.now().getTime();
   const elapsed = (): number => Math.max(0, deps.now().getTime() - started);
   const noUsage: EngineUsage = { inputTokens: null, outputTokens: null };
@@ -228,19 +245,20 @@ export async function callEngineOnce<T>(deps: EngineRunDeps, exe: string, req: E
     retryable: boolean,
     usage: EngineUsage = noUsage,
     resetAt: Date | null = null,
-  ): EngineAttempt<T> => ({ ok: false, outcome, message: tidyMessage(message), retryable, resetAt, usage, durationMs: elapsed() });
+  ): Exclude<EngineAttempt<T>, { ok: true }> => ({ ok: false, outcome, message: tidyMessage(message), answered: false, retryable, resetAt, usage, durationMs: elapsed() });
 
   const limit = req.engine === "claude-cli" ? MAX_CLAUDE_PROMPT_CHARS : MAX_AGY_PROMPT_CHARS;
   if (req.prompt.length > limit) return fail("failed", `The prompt is ${req.prompt.length} characters; the limit is ${limit}.`, false);
 
   let res: RunResult;
   try {
-    res = await deps.run(exe, {
+    res = await deps.run(tool.command, {
       args: req.engine === "claude-cli" ? claudeArgs(req) : agyArgs(req),
       cwd: req.cwd,
       timeoutMs: req.timeoutMs,
       maxOutputBytes: MAX_OUTPUT_BYTES,
       stdin: req.engine === "claude-cli" ? req.prompt : "",
+      ...(tool.env ? { env: tool.env } : {}),
       ...(req.signal ? { signal: req.signal } : {}),
     });
   } catch (err) {
@@ -255,22 +273,23 @@ export async function callEngineOnce<T>(deps: EngineRunDeps, exe: string, req: E
 
   if (parsed === null || !parsed.succeeded || res.exitCode !== 0) {
     const usage = parsed?.usage ?? noUsage;
-    if (AUTH_RE.test(problemText)) return fail("auth", `The CLI is not signed in: ${problemText}`, false, usage);
-    if (QUOTA_RE.test(problemText)) {
-      return fail("quota", `Subscription limit reached: ${problemText}`, false, usage, parseResetAt(problemText, deps.now()));
-    }
+    const exitCode = `exit code ${res.exitCode ?? "none"}`;
+    // Never the CLI's own words: they can hold a name, a sign-in link or a code, and these messages are stored.
+    if (AUTH_RE.test(problemText)) return fail("auth", NOT_SIGNED_IN, false, usage);
+    if (QUOTA_RE.test(problemText)) return fail("quota", "The usage limit is reached.", false, usage, parseResetAt(problemText, deps.now()));
     if (parsed === null) {
       return res.stdout.trim().length === 0
-        ? fail("failed", `The CLI printed nothing (exit code ${res.exitCode ?? "none"}). ${res.stderr}`, true)
+        ? fail("failed", `The CLI ended without an answer (${exitCode}).`, true)
         : fail("bad-output", "The CLI's output was not the JSON it should print.", true);
     }
-    return fail("failed", `The CLI reported an error: ${problemText}`, true, usage);
+    return fail("failed", `The CLI reported an error (${parsed.errorStatus === null ? "" : `status ${parsed.errorStatus}, `}${exitCode}).`, true, usage);
   }
 
   const value = req.schema.safeParse(parsed.structured);
   if (!value.success) {
     const first = value.error.issues[0];
-    return fail("bad-output", `The answer did not match the expected shape (${first?.path.join(".") ?? ""}: ${first?.message ?? "invalid"}).`, true, parsed.usage);
+    const message = `The answer did not match the expected shape (${first?.path.join(".") ?? ""}: ${first?.message ?? "invalid"}).`;
+    return { ...fail("bad-output", message, true, parsed.usage), answered: true };
   }
   return { ok: true, value: value.data, usage: parsed.usage, durationMs: elapsed() };
 }

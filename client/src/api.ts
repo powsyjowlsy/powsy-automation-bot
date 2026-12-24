@@ -4,6 +4,7 @@ import {
   BatchSchema,
   BotIdSchema,
   ClaudeHandoffPayloadSchema,
+  ConnectionsReportSchema,
   EngineReportSchema,
   LogLevelSchema,
   LogSourceSchema,
@@ -19,6 +20,8 @@ import {
   type BotId,
   type BotParamsMap,
   type ClaudeHandoffPayload,
+  type ConnectionsReport,
+  type EngineId,
   type EngineReport,
 } from "@powsy/shared";
 import { z } from "zod";
@@ -193,6 +196,9 @@ export type EngineCheckMode = "cached" | "refresh" | "deep";
 
 export type UploadProgress = (fraction: number) => void;
 
+/** What a button on an account's card asks the server to do. */
+export type ConnectionAction = "sign-in" | "cancel" | "disconnect" | "switch";
+
 export function createApi(deps: ApiDeps) {
   let tokenPromise: Promise<string> | null = null;
 
@@ -307,6 +313,25 @@ export function createApi(deps: ApiDeps) {
     fetchEngines: (mode: EngineCheckMode, signal?: AbortSignal): Promise<EngineReport> => {
       if (mode === "cached") return getJson("/api/engines", EngineReportSchema, signal);
       return write("POST", "/api/engines/check", { deep: mode === "deep" }, EngineReportSchema);
+    },
+
+    /** The last known state of both accounts. Starts no program on the server. */
+    fetchConnections: (signal?: AbortSignal): Promise<ConnectionsReport> => {
+      return getJson("/api/connections", ConnectionsReportSchema, signal);
+    },
+
+    /** Asks both tools again, and how much quota is left. */
+    refreshConnections: (): Promise<ConnectionsReport> => {
+      return write("POST", "/api/connections/refresh", {}, ConnectionsReportSchema);
+    },
+
+    changeConnection: (engine: EngineId, action: ConnectionAction): Promise<ConnectionsReport> => {
+      return write("POST", `/api/connections/${engine}/${action}`, {}, ConnectionsReportSchema);
+    },
+
+    /** Resume after a pause. */
+    releaseHold: (): Promise<ConnectionsReport> => {
+      return write("POST", "/api/hold/release", {}, ConnectionsReportSchema);
     },
 
     fetchBots: async (signal?: AbortSignal): Promise<BotSummary[]> => {

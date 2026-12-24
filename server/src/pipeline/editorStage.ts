@@ -4,7 +4,7 @@ import type { Batch, BotParamsMap, EditPlan, EditTrim } from "@powsy/shared";
 import { quietCuts } from "../editing/cuts.js";
 import { renderEdit } from "../editing/render.js";
 import { watermarkProblem } from "../editing/watermark.js";
-import { QuotaError } from "../engines/engineCalls.js";
+import { QuotaError, WorkPausedError } from "../engines/engineCalls.js";
 import { createEdit, failEdit, finalEdit, nextAttempt, renderingEdits, setEditResult, type StoredEdit } from "../media/edits.js";
 import { mediaDirs } from "../media/paths.js";
 import { MediaError } from "../media/probe.js";
@@ -79,7 +79,8 @@ export async function cleanUpInterrupted({ deps }: EditorTools, video: StoredVid
 
 /**
  * Makes one edited clip and its row, which then waits for review. When it fails, the row
- * says why and the error is thrown on. Waiting for quota leaves no row: the job runs again.
+ * says why and the error is thrown on. Waiting for quota or a sign-in leaves no row: the job
+ * runs again.
  */
 export async function makeEdit({ deps, log, understanding }: EditorTools, request: EditRequest, signal: AbortSignal): Promise<void> {
   const { video, batch, params, trim, startAtMs, maxLengthMs, reason } = request;
@@ -125,7 +126,7 @@ export async function makeEdit({ deps, log, understanding }: EditorTools, reques
     log("editor", "info", "done", plan.cutCount === 0 ? `Edited: ${after}, no cuts.` : `Edited: ${before} to ${after}, ${count(plan.cutCount, "cut")}.`, video.id);
   } catch (err) {
     // When the app is closing, the row stays as it is and the next start cleans it up.
-    if (!signal.aborted && !(err instanceof QuotaError)) {
+    if (!signal.aborted && !(err instanceof QuotaError) && !(err instanceof WorkPausedError)) {
       const failed = row.edit ?? createEdit(db, { videoId: video.id, batchId: batch.id, plan: emptyPlan("edit", request), state: "rendering" }, deps.now());
       failEdit(db, failed.id, err instanceof Error ? err.message : String(err), deps.now());
     }

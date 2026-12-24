@@ -2,15 +2,22 @@ import { access, constants, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { defaultRepoRoot, loadConfig } from "./config.js";
+import { claudeSignInDir, defaultRepoRoot, loadConfig, quotaCheckDir, readAppVersion } from "./config.js";
 import { appendLog } from "./db/botLog.js";
 import { openDatabase } from "./db/database.js";
 import { runMigrations } from "./db/migrations.js";
-import { createEngineMonitor } from "./engines/detect.js";
+import { createClaudeStarter } from "./engines/claudeStart.js";
+import { ClaudeUsage } from "./engines/claudeUsage.js";
+import { Connections } from "./engines/connections.js";
+import { createEngineMonitor, usesOwnPlan } from "./engines/detect.js";
 import { logEngineReport } from "./engines/logReport.js";
+import { afterEngineCheck } from "./pipeline/geminiUse.js";
 import { Pipeline } from "./pipeline/orchestrator.js";
 import { Worker } from "./pipeline/worker.js";
-import { findExecutable, runProcess } from "./proc/run.js";
+import { findTool } from "./proc/findTool.js";
+import { runProcess } from "./proc/run.js";
+import { openSignInWindow } from "./proc/signInWindow.js";
+import { onStopRequest } from "./proc/stopSignals.js";
 import { newSessionToken } from "./security/localGuard.js";
 import { APP_NAME, buildServer } from "./server.js";
 
@@ -33,7 +40,9 @@ async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const config = loadConfig(process.env, defaultRepoRoot());
+  const repoRoot = defaultRepoRoot();
+  const config = loadConfig(process.env, repoRoot);
+  const appVersion = readAppVersion(repoRoot);
   const db = openDatabase(path.join(config.dataDir, "powsy.sqlite"));
 
   let closing = false;
@@ -51,21 +60,34 @@ async function main(): Promise<void> {
     }
 
     const now = (): Date => new Date();
-    const find = (name: string): Promise<string | null> => findExecutable(name, { env: process.env, platform: process.platform });
-    const readTextFile = (file: string): Promise<string> => readFile(file, "utf8");
     const homeDir = os.homedir();
+    const find = (name: string): Promise<string | null> => findTool(name, { env: process.env, platform: process.platform, homeDir, run: runProcess });
+    const claudeStart = createClaudeStarter({ env: process.env, folder: claudeSignInDir(config.dataDir), findExecutable: find });
+    const readTextFile = (file: string): Promise<string> => readFile(file, "utf8");
 
+    // One for the whole app, so that the cards, the engine check and every call share what Claude said.
+    const claudeUsage: ClaudeUsage = new ClaudeUsage({
+      db,
+      run: runProcess,
+      claudeStart,
+      folder: quotaCheckDir(config.dataDir),
+      mayAsk: () => usesOwnPlan(engines, "claude-cli"),
+      now,
+    });
     const engines = createEngineMonitor(
       {
         env: process.env,
         platform: process.platform,
         homeDir,
         findExecutable: find,
+        claudeStart,
         run: runProcess,
         readTextFile,
+        extraUsage: () => claudeUsage.extra(),
       },
-      (r) => {
+      (r, accounts, changed) => {
         logEngineReport(db, r);
+        afterEngineCheck(db, r, accounts, changed, now());
       },
     );
 
@@ -78,6 +100,8 @@ async function main(): Promise<void> {
       engines,
       run: runProcess,
       findExecutable: find,
+      claudeStart,
+      claudeUsage,
       fileExists,
       readTextFile,
       homeDir,
@@ -86,6 +110,20 @@ async function main(): Promise<void> {
       sleep,
     });
     const worker = new Worker({ db, pipeline, now });
+    const connections = new Connections({
+      db,
+      engines,
+      pipeline,
+      worker,
+      env: process.env,
+      claudeStart,
+      claudeUsage,
+      findExecutable: find,
+      run: runProcess,
+      openWindow: openSignInWindow,
+      appVersion,
+      now,
+    });
 
     const app = await buildServer({
       port: config.port,
@@ -102,14 +140,16 @@ async function main(): Promise<void> {
       kickWorker: () => {
         worker.kick();
       },
+      connections,
     });
 
     const shutdown = (signal: string): void => {
       if (closing) return;
       closing = true;
       console.log(`\n${signal} received, shutting down.`);
-      worker
-        .stop()
+      // Both are told before either is waited for: a sign-out that waits for the running step
+      // must know that the app is closing when that step is cut off.
+      Promise.all([worker.stop(), connections.stop()])
         .then(() => app.close())
         .catch((err: unknown) => {
           console.error("Error while closing the server:", err);
@@ -119,12 +159,7 @@ async function main(): Promise<void> {
           process.exit(0);
         });
     };
-    process.once("SIGINT", () => {
-      shutdown("SIGINT");
-    });
-    process.once("SIGTERM", () => {
-      shutdown("SIGTERM");
-    });
+    onStopRequest(process, shutdown);
 
     await app.listen({ host: config.host, port: config.port });
     worker.start();
