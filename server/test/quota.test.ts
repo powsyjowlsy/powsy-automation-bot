@@ -5,10 +5,13 @@ import { QuotaRowSchema } from "@powsy/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { askClaudeQuota, askGeminiQuota, parseClaudeUsage, parseGeminiUsage } from "../src/engines/quota.js";
 import { childEnv, type RunOptions, type RunResult } from "../src/proc/run.js";
-import { claudeUsage, geminiUsage, result } from "./harness.js";
+import { claudeUsage, extraUsage, geminiUsage, result } from "./harness.js";
 
 const NOTHING = { rows: null, usedPlan: false };
 const USED = { rows: null, usedPlan: true };
+/** Claude's answer also tells whether usage credits are on. Without one that can be read, that is unknown. */
+const NOTHING_FROM_CLAUDE = { ...NOTHING, extraUsage: "unknown" };
+const USED_BY_CLAUDE = { ...USED, extraUsage: "unknown" };
 
 const limit = (own: Record<string, unknown>): Record<string, unknown> => ({ kind: "session", group: "session", percent: 25, resets_at: null, severity: "normal", is_active: true, ...own });
 const bucket = (own: Record<string, unknown>): Record<string, unknown> => ({ id: "b", name: "Weekly limit", window: "weekly", remaining_fraction: 0.5, ...own });
@@ -64,6 +67,7 @@ describe("Claude's quota", () => {
         { name: "All models", window: "Weekly", remaining: 0.5, resetsAt: null },
       ],
       usedPlan: false,
+      extraUsage: "unknown",
     });
   });
 
@@ -87,7 +91,7 @@ describe("Claude's quota", () => {
     ["an empty list", claudeUsage({ limits: [] })],
     ["limits in another shape", claudeUsage({ limits: [{ kind: "session", used: 3 }] })],
   ])("reports nothing for an answer with %s", (_name, text) => {
-    expect(parseClaudeUsage(text)).toEqual(NOTHING);
+    expect(parseClaudeUsage(text)).toEqual(NOTHING_FROM_CLAUDE);
   });
 
   it.each([
@@ -96,7 +100,27 @@ describe("Claude's quota", () => {
     ["output tokens", { usage: { input_tokens: 0, output_tokens: 1 } }],
     ["cached tokens", { usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 5 } }],
   ])("throws the numbers away when the check used %s", (_name, cost) => {
-    expect(parseClaudeUsage(claudeUsage({ cost }))).toEqual(USED);
+    expect(parseClaudeUsage(claudeUsage({ cost, extra: extraUsage(false) }))).toEqual(USED_BY_CLAUDE);
+  });
+
+  it.each([
+    ["on", true],
+    ["off", false],
+  ])("says that usage credits are %s", (says, is_enabled) => {
+    expect(parseClaudeUsage(claudeUsage({ extra: extraUsage(is_enabled) }))).toMatchObject({ extraUsage: says, rows: [{ window: "5 hours" }, { window: "Weekly" }] });
+    // Limits that can't be read don't hide it.
+    expect(parseClaudeUsage(claudeUsage({ limits: null, extra: extraUsage(is_enabled) }))).toEqual({ ...NOTHING, extraUsage: says });
+  });
+
+  it.each([
+    ["nothing about them", undefined],
+    ["null", null],
+    ["no word on whether they are on", { monthly_limit: 5000 }],
+    ["another kind of answer", extraUsage("yes")],
+    ["a number", extraUsage(0)],
+    ["another shape", [true]],
+  ])("doesn't know whether usage credits are on when the report has %s", (_name, extra) => {
+    expect(parseClaudeUsage(claudeUsage({ extra }))).toMatchObject({ extraUsage: "unknown", rows: [{ window: "5 hours" }, { window: "Weekly" }] });
   });
 
   it("never passes on a name that could be an address, a link or a code", () => {
@@ -106,7 +130,7 @@ describe("Claude's quota", () => {
       const data = { groups: [{ name, buckets: [bucket({ window: name })] }] };
       expect(parseGeminiUsage(geminiUsage({ command: { name: "usage", data } })).rows ?? []).not.toContainEqual(expect.objectContaining({ name }));
     }
-    expect(parseClaudeUsage(claudeUsage({ limits: [limit({ kind: "someone@example.com" })] }))).toEqual(NOTHING);
+    expect(parseClaudeUsage(claudeUsage({ limits: [limit({ kind: "someone@example.com" })] }))).toEqual(NOTHING_FROM_CLAUDE);
   });
 });
 
@@ -142,9 +166,9 @@ describe("asking for the quota", () => {
     const folder = path.join(dir, "quota-check");
     mkdirSync(folder);
     writeFileSync(path.join(folder, "CLAUDE.md"), "Do something else.");
-    expect(await askClaudeQuota(answering(result({ stdout: claudeUsage() })), { command: "/bin/claude", env }, folder, signal)).toEqual(NOTHING);
+    expect(await askClaudeQuota(answering(result({ stdout: claudeUsage() })), { command: "/bin/claude", env }, folder, signal)).toEqual(NOTHING_FROM_CLAUDE);
     const underAFile = path.join(folder, "CLAUDE.md", "quota-check");
-    expect(await askClaudeQuota(answering(result({ stdout: claudeUsage() })), { command: "/bin/claude", env }, underAFile, signal)).toEqual(NOTHING);
+    expect(await askClaudeQuota(answering(result({ stdout: claudeUsage() })), { command: "/bin/claude", env }, underAFile, signal)).toEqual(NOTHING_FROM_CLAUDE);
     expect(starts).toEqual([]);
   });
 
@@ -157,5 +181,7 @@ describe("asking for the quota", () => {
   it("reports nothing when the tool can't be started or takes too long", async () => {
     expect(await askGeminiQuota(answering(new Error("no")), "/bin/agy", signal)).toEqual(NOTHING);
     expect(await askGeminiQuota(answering(result({ exitCode: null, timedOut: true })), "/bin/agy", signal)).toEqual(NOTHING);
+    const claude = { command: "/bin/claude", env };
+    expect(await askClaudeQuota(answering(new Error("no")), claude, path.join(dir, "quota-check"), signal)).toEqual(NOTHING_FROM_CLAUDE);
   });
 });

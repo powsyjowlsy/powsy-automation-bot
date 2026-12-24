@@ -199,7 +199,7 @@ describe("pipeline", () => {
     expect(getTranscript(h.db, id)?.source).toBe("claude-frames");
     expect(h.pipeline.mustGetBatch(batch.id).state).toBe("done");
     // The default retry cap applies to Gemini too, and every try counts.
-    expect(callsTo("agy").length).toBe(DEFAULT_MANAGER.maxRetriesPerBot + 1);
+    expect(callsTo("agy").filter((c) => c.args[0] === "-p").length).toBe(DEFAULT_MANAGER.maxRetriesPerBot + 1);
   });
 
   it("writes captions with Claude when the SEO bot is set to Gemini and Gemini can't start", async () => {

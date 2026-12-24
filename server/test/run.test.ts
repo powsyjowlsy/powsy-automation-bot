@@ -123,6 +123,54 @@ describe("runProcess", () => {
     expect(res.aborted).toBe(true);
   });
 
+  describe("when a tool leaves a helper behind that keeps its output open", () => {
+    /** Longer than the test waits, and it ends by itself if the test can't stop it. */
+    const HELPER = "setTimeout(() => {}, 8000)";
+    /** Prints the helper's process id, so the test can stop it. */
+    const tool = (then: string): string[] => [
+      "-e",
+      `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(HELPER)}], { detached: true, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] });
+       c.unref();
+       process.stdout.write(String(c.pid));
+       ${then}`,
+    ];
+    const ENDS = "";
+    const STAYS = "setInterval(() => {}, 1000);";
+
+    it.each([
+      ["the time limit, after the tool itself ended", ENDS, "timedOut", 0],
+      ["the time limit, while the tool still runs", STAYS, "timedOut", null],
+      ["a stop, after the tool itself ended", ENDS, "aborted", 0],
+      ["a stop, while the tool still runs", STAYS, "aborted", null],
+    ] as const)("holds %s", async (_what, then, why, exitCode) => {
+      const stop = new AbortController();
+      const begin = performance.now();
+      if (why === "aborted") {
+        setTimeout(() => {
+          stop.abort();
+        }, 1000);
+      }
+      const res = await runProcess(node, { args: tool(then), timeoutMs: why === "timedOut" ? 1000 : 60_000, signal: stop.signal });
+      const took = performance.now() - begin;
+      const helper = Number(res.stdout);
+      expect(helper).toBeGreaterThan(0);
+      try {
+        // Still there, so it was not its end that the answer waited for.
+        expect(() => process.kill(helper, 0)).not.toThrow();
+        expect(took).toBeLessThan(5000);
+        expect(res[why]).toBe(true);
+        if (exitCode !== null) expect(res.exitCode).toBe(exitCode);
+      } finally {
+        try {
+          process.kill(helper);
+        } catch (err) {
+          // It ended by itself.
+          expect(err).toMatchObject({ code: "ESRCH" });
+        }
+      }
+    }, 20_000);
+  });
+
   it("caps output and reports truncation", async () => {
     const res = await runProcess(node, { args: ["-e", "process.stdout.write('x'.repeat(5000))"], timeoutMs: 10_000, maxOutputBytes: 100 });
     expect(res.stdout.length).toBe(100);

@@ -1,9 +1,9 @@
 import { appendLog } from "../db/botLog.js";
 import { inTransaction, type Db } from "../db/database.js";
-import { BudgetExhaustedError, EngineFailedError, EngineSetupError, QuotaError, SignInLostError, giveBackCliCall, retryDelayMs } from "../engines/engineCalls.js";
+import { BudgetExhaustedError, EngineFailedError, EngineSetupError, QuotaError, WorkPausedError, giveBackCliCall, retryDelayMs } from "../engines/engineCalls.js";
 import { MediaError } from "../media/probe.js";
 import { loadBotSettings } from "../settings/botSettings.js";
-import { holdMessage, loadHold, setHold } from "./hold.js";
+import { holdMessage, holdRemedy, loadHold, setHold } from "./hold.js";
 import type { Pipeline } from "./orchestrator.js";
 import { claimNextJob, completeJob, failJob, getJob, parkJob, requeueInterruptedJobs, requeueJob, retryJobLater, type Job } from "./queue.js";
 
@@ -111,7 +111,7 @@ export class Worker {
       await pipeline.runJob(job, this.controller.signal);
       completeJob(db, job.id, now());
     } catch (err) {
-      if (err instanceof SignInLostError) {
+      if (err instanceof WorkPausedError) {
         // Also when the app is closing, so that the next start doesn't ask again.
         this.pauseWork(job, err);
       } else if (this.controller.signal.aborted) {
@@ -126,17 +126,17 @@ export class Worker {
   }
 
   /** Undoes the job's try and puts all work on hold, in one step, so neither can be lost. */
-  private pauseWork(job: Job, lost: SignInLostError): void {
+  private pauseWork(job: Job, why: WorkPausedError): void {
     const { db, now } = this.opts;
     const at = now();
     const hold = inTransaction(db, () => {
-      if (job.batchId !== null) giveBackCliCall(db, job.batchId);
-      requeueJob(db, job.id, lost.message, at);
+      if (why.counted && job.batchId !== null) giveBackCliCall(db, job.batchId);
+      requeueJob(db, job.id, why.message, at);
       // Work that already waits for Claude can't go on, whatever happens to Gemini.
       const earlier = loadHold(db, at);
-      return earlier?.engine === "claude-cli" ? earlier : setHold(db, "sign-in-lost", lost.engine, at);
+      return earlier !== null && (earlier.engine === "claude-cli" || earlier.engine === why.engine) ? earlier : setHold(db, why.reason, why.engine, at);
     });
-    appendLog(db, { bot: job.bot, level: "warn", kind: "warning", message: `${holdMessage(hold)} Sign in again, then press Resume.`, videoId: job.videoId }, at);
+    appendLog(db, { bot: job.bot, level: "warn", kind: "warning", message: `${holdMessage(hold)} ${holdRemedy(hold)}`, videoId: job.videoId }, at);
   }
 
   private handleFailure(job: Job, err: unknown): void {

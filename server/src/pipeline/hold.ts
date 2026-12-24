@@ -4,9 +4,9 @@ import { appendLog } from "../db/botLog.js";
 import type { Db } from "../db/database.js";
 
 /*
- * The pause on all work after an account was signed out. While a hold is stored the worker
- * takes no job and no batch starts. It is in the database, so closing the app does not end
- * it: only the user does, by pressing Resume.
+ * The pause on all work after an account was signed out, or when work could cost extra. While
+ * a hold is stored the worker takes no job and no batch starts. It is in the database, so
+ * closing the app does not end it: only the user does, by pressing Resume.
  */
 
 const KEY = "hold";
@@ -14,9 +14,24 @@ const RowSchema = z.object({ value_json: z.string() });
 
 const ACCOUNT: Readonly<Record<EngineId, string>> = { "claude-cli": "Claude", "antigravity-cli": "Gemini" };
 
-export function holdMessage(hold: Hold): string {
-  return `Work is paused because ${ACCOUNT[hold.engine]} was signed out. Your videos are safe.`;
+function why({ reason, engine }: Hold): string {
+  switch (reason) {
+    case "sign-in-lost":
+      return `${ACCOUNT[engine]} was signed out`;
+    case "disconnect":
+      // The sign-out can still fail or never run.
+      return `you asked to sign out of ${ACCOUNT[engine]}`;
+    case "extra-usage":
+      return "usage credits (extra usage) are on in Claude";
+  }
 }
+
+/** The banner on the page says the same. */
+export const holdMessage = (hold: Hold): string => `Work is paused because ${why(hold)}. Your videos are safe.`;
+
+/** What the user has to do before work can go on. */
+export const holdRemedy = (hold: Hold): string =>
+  hold.reason === "extra-usage" ? "Turn them off in Claude under Settings > Usage, then press Resume." : "Sign in again, then press Resume.";
 
 /** Null when the stored text is not a hold. */
 function parseHold(raw: unknown): Hold | null {

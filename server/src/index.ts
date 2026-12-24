@@ -7,9 +7,11 @@ import { appendLog } from "./db/botLog.js";
 import { openDatabase } from "./db/database.js";
 import { runMigrations } from "./db/migrations.js";
 import { createClaudeStarter } from "./engines/claudeStart.js";
+import { ClaudeUsage } from "./engines/claudeUsage.js";
 import { Connections } from "./engines/connections.js";
-import { createEngineMonitor } from "./engines/detect.js";
+import { createEngineMonitor, usesOwnPlan } from "./engines/detect.js";
 import { logEngineReport } from "./engines/logReport.js";
+import { afterEngineCheck } from "./pipeline/geminiUse.js";
 import { Pipeline } from "./pipeline/orchestrator.js";
 import { Worker } from "./pipeline/worker.js";
 import { findTool } from "./proc/findTool.js";
@@ -63,6 +65,15 @@ async function main(): Promise<void> {
     const claudeStart = createClaudeStarter({ env: process.env, folder: claudeSignInDir(config.dataDir), findExecutable: find });
     const readTextFile = (file: string): Promise<string> => readFile(file, "utf8");
 
+    // One for the whole app, so that the cards, the engine check and every call share what Claude said.
+    const claudeUsage: ClaudeUsage = new ClaudeUsage({
+      db,
+      run: runProcess,
+      claudeStart,
+      folder: quotaCheckDir(config.dataDir),
+      mayAsk: () => usesOwnPlan(engines, "claude-cli"),
+      now,
+    });
     const engines = createEngineMonitor(
       {
         env: process.env,
@@ -72,9 +83,11 @@ async function main(): Promise<void> {
         claudeStart,
         run: runProcess,
         readTextFile,
+        extraUsage: () => claudeUsage.extra(),
       },
-      (r) => {
+      (r, accounts, changed) => {
         logEngineReport(db, r);
+        afterEngineCheck(db, r, accounts, changed, now());
       },
     );
 
@@ -88,6 +101,7 @@ async function main(): Promise<void> {
       run: runProcess,
       findExecutable: find,
       claudeStart,
+      claudeUsage,
       fileExists,
       readTextFile,
       homeDir,
@@ -103,10 +117,10 @@ async function main(): Promise<void> {
       worker,
       env: process.env,
       claudeStart,
+      claudeUsage,
       findExecutable: find,
       run: runProcess,
       openWindow: openSignInWindow,
-      quotaDir: quotaCheckDir(config.dataDir),
       appVersion,
       now,
     });

@@ -9,12 +9,16 @@ import { z } from "zod";
 import { readEnv, type RunOptions, type RunResult } from "../proc/run.js";
 import { readAgyBilling, type AgyBilling } from "./agyConfig.js";
 import type { ClaudeStart, ClaudeStarter } from "./claudeStart.js";
+import { EXTRA_USAGE_ON, EXTRA_USAGE_UNKNOWN } from "./claudeUsage.js";
+import type { ToolStart } from "./cli.js";
+import type { ExtraUsage } from "./quota.js";
 import { readTime } from "./toolTime.js";
 
 /**
  * AI Engines preflight. Checks, without spending quota unless asked:
  * - no API key variables are set (they would switch a CLI to paid API billing)
- * - Claude Code is installed and signed in with a Claude subscription (required)
+ * - Claude Code is installed and signed in with a Claude plan (required)
+ * - Usage credits are off in the Claude account, once Claude was asked (required)
  * - FFmpeg and ffprobe are installed (required)
  * - Antigravity CLI (`agy`) is signed in (optional, experimental). Signed in counts as ready:
  *   the first real call is the test, and the pipeline falls back to Claude if it fails.
@@ -35,6 +39,11 @@ export interface DetectDeps {
   readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
   readonly readTextFile: (file: string) => Promise<string>;
   readonly now?: () => Date;
+}
+
+export interface MonitorDeps extends DetectDeps {
+  /** What Claude last said about usage credits. Null: it was not asked yet. Starts no program. */
+  readonly extraUsage: () => ExtraUsage | null;
 }
 
 export interface DetectOptions {
@@ -68,14 +77,14 @@ function apiKeyCheck(env: NodeJS.ProcessEnv): EngineCheck {
   const label = "No API keys in the environment";
   const set = BLOCKED_API_KEY_VARS.filter((name) => (readEnv(env, name) ?? "").trim().length > 0);
   if (set.length === 0) {
-    return check("api-keys-env", label, true, "ok", "No API key variables are set, so AI work uses your subscriptions.");
+    return check("api-keys-env", label, true, "ok", "No API key variables are set, so AI work uses your Claude plan and your Google AI plan.");
   }
   return check(
     "api-keys-env",
     label,
     true,
     "fail",
-    `${set.join(" and ")} ${set.length === 1 ? "is" : "are"} set. A CLI that sees one bills API usage instead of your subscription.`,
+    `${set.join(" and ")} ${set.length === 1 ? "is" : "are"} set. A CLI that sees one bills API usage instead of your Claude plan or your Google AI plan.`,
     `Remove ${set.join(" and ")} from your environment variables, then restart the app.`,
   );
 }
@@ -131,6 +140,8 @@ export interface Accounts {
   readonly "antigravity-cli": GeminiAccount | null;
 }
 
+const onClaudePlan = (account: ClaudeAccount | undefined): boolean => account?.state === "signed-in" && account.method === "claude.ai";
+
 /* ---------- Claude Code ---------- */
 
 /**
@@ -146,6 +157,19 @@ function parseJson<T>(schema: z.ZodType<T>, text: string): T | null {
   } catch {
     return null;
   }
+}
+
+type Run = DetectDeps["run"];
+
+/** Sends no prompt. */
+function askClaudeStatus(run: Run, claude: ToolStart, signal?: AbortSignal): Promise<RunResult> {
+  return run(claude.command, {
+    args: ["auth", "status"],
+    timeoutMs: 20_000,
+    maxOutputBytes: SMALL_OUTPUT,
+    ...(claude.env ? { env: claude.env } : {}),
+    ...(signal ? { signal } : {}),
+  });
 }
 
 interface ClaudeOutcome {
@@ -190,30 +214,54 @@ async function claudeChecks(deps: DetectDeps): Promise<ClaudeOutcome> {
     account,
   });
 
+  // Without an answer it could be any account, also one that is billed. So Claude gets no work then.
   let res: RunResult;
   try {
-    res = await deps.run(start.command, { args: ["auth", "status"], env: start.env, timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
+    res = await askClaudeStatus(deps.run, start);
   } catch {
-    return login({ state: "unknown", why: "not-started" }, "warn", "Could not check whether Claude Code is signed in.", "Press Check again. If this stays, install Claude Code again.");
+    return login({ state: "unknown", why: "not-started" }, "fail", "Could not check whether Claude Code is signed in.", "Press Check again. If this stays, install Claude Code again.");
   }
-  if (res.timedOut) return login({ state: "unknown", why: "timed-out" }, "warn", "Claude Code took too long to answer.", "Press Check again.");
+  if (res.timedOut) return login({ state: "unknown", why: "timed-out" }, "fail", "Claude Code took too long to answer.", "Press Check again.");
 
   const answer = parseJson(AuthStatusSchema, res.stdout);
   if (answer === null) {
-    // Exit code 1 can mean signed out, but also a version without this command. Claude stays off either way.
-    const status = res.exitCode === 1 ? "fail" : "warn";
-    return login({ state: "unknown", why: "unreadable" }, status, "Could not read the login status from Claude Code.", "Update Claude Code, then check again.");
+    return login({ state: "unknown", why: "unreadable" }, "fail", "Could not read the login status from Claude Code.", "Update Claude Code, then check again.");
   }
   if (answer.authMethod === "none") return login({ state: "not-signed-in" }, "fail", "Claude Code is not signed in.", signInFix);
   const method = ClaudeMethodSchema.parse(answer.authMethod);
   const account: ClaudeAccount = { state: "signed-in", method, endsAt: readTime(answer.loginExpiresAt) };
-  if (method === "claude.ai") return login(account, "ok", "Signed in with a Claude subscription.");
+  if (method === "claude.ai") return login(account, "ok", "Signed in with your Claude plan.");
   return login(
     account,
     "fail",
     `Claude Code is signed in ${method === "other" ? "in a way this app doesn't know" : `with "${method}"`}, which is not your Claude plan.`,
     "See the Claude card in AI Engines for what to change.",
   );
+}
+
+function extraUsageCheck(extra: ExtraUsage): EngineCheck {
+  const label = "Claude usage credits are off";
+  switch (extra) {
+    case "off":
+      return check("claude-extra-usage", label, true, "ok", "Claude reports that usage credits (also called extra usage) are off, so work only uses your plan.");
+    case "on":
+      return check("claude-extra-usage", label, true, "fail", `${EXTRA_USAGE_ON.problem} Claude stays off until they are off.`, EXTRA_USAGE_ON.fix);
+    case "unknown":
+      return check("claude-extra-usage", label, true, "warn", EXTRA_USAGE_UNKNOWN.problem, EXTRA_USAGE_UNKNOWN.fix);
+  }
+}
+
+/** The report with what Claude said about usage credits. Without an answer there is nothing to add. */
+function withExtraUsage(report: EngineReport, account: ClaudeAccount, extra: ExtraUsage | null): EngineReport {
+  if (extra === null || !onClaudePlan(account)) return report;
+  const added = extraUsageCheck(extra);
+  const allowed = added.status !== "fail";
+  return {
+    ...report,
+    ready: report.ready && allowed,
+    engines: { ...report.engines, "claude-cli": report.engines["claude-cli"] && allowed },
+    checks: report.checks.flatMap((c) => (c.id === "claude-login" ? [c, added] : [c])),
+  };
 }
 
 /* ---------- Antigravity CLI (experimental) ---------- */
@@ -233,16 +281,27 @@ interface AgyOutcome {
 }
 
 /** The login status command of agy exits 0 when signed in, 1 otherwise. It sends no prompt. Null: it did not say. */
-async function agySignedIn(deps: DetectDeps, exe: string): Promise<boolean | null> {
+async function agySignedIn(run: Run, exe: string, signal?: AbortSignal): Promise<boolean | null> {
   try {
-    const { exitCode } = await deps.run(exe, { args: ["login", "--status"], timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT });
+    const { exitCode } = await run(exe, { args: ["login", "--status"], timeoutMs: 20_000, maxOutputBytes: SMALL_OUTPUT, ...(signal ? { signal } : {}) });
     return exitCode === 0 ? true : exitCode === 1 ? false : null;
   } catch {
     return null;
   }
 }
 
-async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<AgyOutcome> {
+/** True only when the tool itself says that nobody is signed in. For a call that failed in words the app doesn't know. */
+export async function saysSignedOut(run: Run, engine: EngineId, tool: ToolStart, signal?: AbortSignal): Promise<boolean> {
+  if (engine === "antigravity-cli") return (await agySignedIn(run, tool.command, signal)) === false;
+  try {
+    return parseJson(AuthStatusSchema, (await askClaudeStatus(run, tool, signal)).stdout)?.authMethod === "none";
+  } catch {
+    return false; // It could not be started, so it said nothing.
+  }
+}
+
+/** `billing` is what the settings said just before: no prompt goes out unless it is `off`. */
+async function antigravityCheck(deps: DetectDeps, opts: DetectOptions, billing: AgyBilling): Promise<AgyOutcome> {
   const label = "Antigravity CLI (Gemini, experimental)";
   const signInFix = "If Gemini is not signed in, press Sign in to Antigravity in AI Engines. Then press Test Gemini.";
   const result = (status: EngineCheck["status"], detail: string, fix: string | null = null): AgyOutcome => ({
@@ -265,11 +324,19 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
       "Optional. Install Antigravity CLI from antigravity.google, then press Sign in to Antigravity in AI Engines.",
     );
   }
-  if (!opts.deep) {
+  const signedOut = untested("not-signed-in", "warn", "Antigravity CLI is installed but not signed in.", "In AI Engines, press Sign in to Antigravity.");
+  const mayPrompt = billing.state === "off";
+  if (!opts.deep || !mayPrompt) {
     // Asked even after a test prompt worked: the sign-in can be lost since then.
-    const signedIn = await agySignedIn(deps, exe);
-    if (signedIn === false) {
-      return untested("not-signed-in", "warn", "Antigravity CLI is installed but not signed in.", "In AI Engines, press Sign in to Antigravity.");
+    const signedIn = await agySignedIn(deps.run, exe);
+    if (signedIn === false) return signedOut;
+    if (opts.deep) {
+      return untested(
+        signedIn === true ? "signed-in" : "unknown",
+        "warn",
+        "No test prompt was sent, because it could be billed outside your Google AI plan.",
+        "Follow the step under paid AI credits, then press Test Gemini.",
+      );
     }
     if (opts.previousAntigravity) return { check: opts.previousAntigravity, signIn: signedIn === true ? "signed-in" : "unknown", tested: true };
     if (signedIn === true) {
@@ -277,6 +344,9 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
     }
     return untested("unknown", "warn", `Found at ${exe}. Not tested yet.`, "Press Test Gemini to send one short test prompt.");
   }
+
+  /** A prompt also fails when nobody is signed in. Then that is what to say, not that a test failed. */
+  const failed = async (detail: string, fix: string): Promise<AgyOutcome> => ((await agySignedIn(deps.run, exe)) === false ? signedOut : result("warn", detail, fix));
 
   let res: RunResult;
   try {
@@ -292,15 +362,13 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
     return result("warn", "agy could not be started.", signInFix);
   }
   if (res.timedOut) {
-    return result(
-      "warn",
+    return failed(
       "The test prompt timed out after 90 seconds.",
       "Check that agy works in a terminal, update Antigravity CLI if needed, then press Test Gemini.",
     );
   }
   if (res.stdout.trim().length === 0) {
-    return result(
-      "warn",
+    return failed(
       `The test prompt returned no output. This is a known Antigravity CLI bug when it runs from another program (${AGY_ISSUE_URL}).`,
       "Update Antigravity CLI, then press Check again. Claude does all AI work until it passes.",
     );
@@ -311,9 +379,7 @@ async function antigravityCheck(deps: DetectDeps, opts: DetectOptions): Promise<
     parsed !== null &&
     (parsed.error === undefined || parsed.error === null) &&
     /\bok\b/i.test(parsed.response ?? "");
-  return ok
-    ? result("ok", "Signed in; a test prompt worked.")
-    : result("warn", "The test prompt did not succeed.", signInFix);
+  return ok ? result("ok", "Signed in; a test prompt worked.") : failed("The test prompt did not succeed.", signInFix);
 }
 
 /* ---------- Antigravity billing ---------- */
@@ -348,12 +414,15 @@ export interface DetectResult {
 
 export async function detectEnginesDetailed(deps: DetectDeps, opts: DetectOptions): Promise<DetectResult> {
   const now = deps.now ?? (() => new Date());
-  const [claude, ffmpeg, ffprobe, agy, billing] = await Promise.all([
+  const askGemini = async (): Promise<{ agy: AgyOutcome; billing: AgyBilling }> => {
+    const billing = await readAgyBilling(deps.readTextFile, deps.homeDir, deps.platform);
+    return { agy: await antigravityCheck(deps, opts, billing), billing };
+  };
+  const [claude, ffmpeg, ffprobe, { agy, billing }] = await Promise.all([
     claudeChecks(deps),
     toolCheck(deps, "ffmpeg"),
     toolCheck(deps, "ffprobe"),
-    antigravityCheck(deps, opts),
-    readAgyBilling(deps.readTextFile, deps.homeDir, deps.platform),
+    askGemini(),
   ]);
   const antigravity = agy.check;
   const credits = agyCreditsCheck(agy.signIn !== "not-installed", billing);
@@ -403,34 +472,54 @@ export interface AccountMonitor extends EngineMonitor {
   readonly accounts: () => Accounts | null;
 }
 
+/** True when the account is used through its own plan and no API key is set. Only then may it be asked about its plan. */
+export function usesOwnPlan(monitor: Pick<AccountMonitor, "latest" | "accounts">, engine: EngineId): boolean {
+  if (monitor.latest()?.checks.find((c) => c.id === "api-keys-env")?.status === "fail") return false;
+  const accounts = monitor.accounts();
+  if (engine === "claude-cli") return onClaudePlan(accounts?.[engine]);
+  const gemini = accounts?.[engine];
+  return gemini?.state === "signed-in" && gemini.billing.state === "off";
+}
+
 /**
  * Runs checks one at a time. A caller who asks while a run is going gets that run's
  * result, unless it can't answer them: they asked for a deep run and it is quick, or an
  * account was changed since. Then another run is queued after it. Runs never overlap, so
- * `latest` is always the newest.
+ * `latest` is always the newest. It also has what Claude said about usage credits since then.
  */
 export function createEngineMonitor(
-  deps: DetectDeps,
-  onReport: (report: EngineReport) => void = () => undefined,
+  deps: MonitorDeps,
+  onReport: (report: EngineReport, accounts: Accounts, changed: EngineId | undefined) => void = () => undefined,
 ): AccountMonitor {
+  /** What the last run found, without usage credits. */
   let last: EngineReport | null = null;
+  /** The same with them. Made once per answer, because the pipeline tells reports apart by object. */
+  let shown: { readonly from: EngineReport; readonly extra: ExtraUsage | null; readonly report: EngineReport } | null = null;
   let accounts: Accounts | null = null;
   let lastAgyTest: EngineCheck | null = null;
   let inflight: { deep: boolean; promise: Promise<EngineReport> } | null = null;
 
+  const withUsage = (from: EngineReport, claude: ClaudeAccount): EngineReport => {
+    const extra = deps.extraUsage();
+    if (shown?.from !== from || shown.extra !== extra) shown = { from, extra, report: withExtraUsage(from, claude, extra) };
+    return shown.report;
+  };
+
   const runOnce = async (deep: boolean, changed: EngineId | undefined): Promise<EngineReport> => {
     if (changed === "antigravity-cli") lastAgyTest = null;
-    const { report, antigravityTest, accounts: found } = await detectEnginesDetailed(deps, { deep, previousAntigravity: lastAgyTest });
-    accounts = { ...found, "antigravity-cli": found["antigravity-cli"] ?? accounts?.["antigravity-cli"] ?? null };
+    const { report: base, antigravityTest, accounts: found } = await detectEnginesDetailed(deps, { deep, previousAntigravity: lastAgyTest });
+    const known: Accounts = { ...found, "antigravity-cli": found["antigravity-cli"] ?? accounts?.["antigravity-cli"] ?? null };
+    accounts = known;
     // A missing or signed-out agy clears the remembered test, so a new one is not judged by it.
     lastAgyTest = antigravityTest;
-    last = report;
-    onReport(report);
+    last = base;
+    const report = withUsage(base, known["claude-cli"]);
+    onReport(report, known, changed);
     return report;
   };
 
   return {
-    latest: () => last,
+    latest: () => (last === null || accounts === null ? null : withUsage(last, accounts["claude-cli"])),
     accounts: () => accounts,
     run: ({ deep, changed }) => {
       if (inflight !== null && changed === undefined && (inflight.deep || !deep)) return inflight.promise;

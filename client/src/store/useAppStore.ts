@@ -357,8 +357,8 @@ export function createAppStore(api: Api): StoreApi<AppState> {
           await get().refreshVideos();
         } catch (err) {
           set({ batchError: messageOf(err) });
-          // A refused start can mean that work was paused.
-          await get().loadConnections();
+          // A refused start can mean that work was paused, or that the check before it found something.
+          await Promise.all([get().loadConnections(), get().checkEngines("cached")]);
         } finally {
           set({ batchBusy: false });
         }

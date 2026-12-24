@@ -1,8 +1,10 @@
-import type { BotId, CliCallOutcome, EngineId, EngineReport } from "@powsy/shared";
+import type { BotId, CliCallOutcome, EngineId, EngineReport, Hold } from "@powsy/shared";
 import type { Db } from "../db/database.js";
 import { readAgyBilling } from "./agyConfig.js";
 import type { ClaudeStarter } from "./claudeStart.js";
-import { callEngineOnce, type EngineRequest, type EngineRunDeps, type EngineUsage, type ToolStart } from "./cli.js";
+import { EXTRA_USAGE_ON, type ClaudeUsage } from "./claudeUsage.js";
+import { NOT_SIGNED_IN, callEngineOnce, type EngineAttempt, type EngineRequest, type EngineRunDeps, type EngineUsage, type ToolStart } from "./cli.js";
+import { saysSignedOut } from "./detect.js";
 
 /*
  * The quota guard. Every AI CLI call, retries included, first claims one unit of its
@@ -31,15 +33,26 @@ export class QuotaError extends Error {
 }
 
 /**
- * The engine found nobody signed in. All work waits until the user signs in again, so this is
- * not an EngineSetupError: code that goes on without an engine must let it through.
+ * All work has to wait until the user has done something. So this is not an EngineSetupError:
+ * code that goes on without an engine must let it through. `counted` is false when a check
+ * found it, so that no call was taken from the batch's budget.
  */
-export class SignInLostError extends Error {
+export class WorkPausedError extends Error {
   constructor(
     message: string,
+    readonly reason: Hold["reason"],
     readonly engine: EngineId,
+    readonly counted: boolean,
   ) {
     super(message);
+    this.name = "WorkPausedError";
+  }
+}
+
+/** The engine found nobody signed in. */
+export class SignInLostError extends WorkPausedError {
+  constructor(message: string, engine: EngineId, counted = true) {
+    super(message, "sign-in-lost", engine, counted);
     this.name = "SignInLostError";
   }
 }
@@ -109,6 +122,7 @@ export interface EngineCallDeps extends EngineRunDeps {
   readonly db: Db;
   readonly findExecutable: (name: string) => Promise<string | null>;
   readonly claudeStart: ClaudeStarter;
+  readonly claudeUsage: Pick<ClaudeUsage, "ensure">;
   readonly readTextFile: (file: string) => Promise<string>;
   readonly homeDir: string;
   readonly platform: NodeJS.Platform;
@@ -153,18 +167,34 @@ export function chooseEngine(assigned: EngineId, report: EngineReport): { engine
 }
 
 /**
+ * One call. A tool can say in words the app doesn't know that nobody is signed in, or wait
+ * for a sign-in until the time is up. So after a failure it is asked for its status, which is free.
+ */
+async function callOnce<T>(deps: EngineCallDeps, tool: ToolStart, req: EngineRequest<T>): Promise<EngineAttempt<T>> {
+  const res = await callEngineOnce(deps, tool, req);
+  if (res.ok || res.answered || res.outcome === "auth" || res.outcome === "quota" || req.signal?.aborted === true) return res;
+  if (!(await saysSignedOut(deps.run, req.engine, tool, req.signal))) return res;
+  return { ...res, outcome: "auth", message: NOT_SIGNED_IN, retryable: false };
+}
+
+/**
  * Calls an engine with retries, budget and ledger. Throws BudgetExhaustedError, QuotaError,
- * SignInLostError, EngineSetupError or EngineFailedError; returns the checked answer.
+ * WorkPausedError, EngineSetupError or EngineFailedError; returns the checked answer.
  */
 export async function callEngine<T>(deps: EngineCallDeps, ctx: CallContext, req: EngineRequest<T>): Promise<T> {
+  const stopped = (): boolean => req.signal?.aborted === true;
   const tool = await findEngine(deps, req.engine);
 
   for (let attempt = 0; ; attempt++) {
-    // Checked before every agy call, not just at startup: the settings can change any time.
+    // Checked before every call, not just at startup: the settings can change any time.
     if (req.engine === "antigravity-cli") {
       const billing = await readAgyBilling(deps.readTextFile, deps.homeDir, deps.platform);
       if (billing.state !== "off") throw new EngineSetupError(`${billing.reason} Gemini was not called.`);
+    } else if ((await deps.claudeUsage.ensure(req.signal)) === "on") {
+      throw new WorkPausedError(`${EXTRA_USAGE_ON.problem} Claude was not called.`, "extra-usage", "claude-cli", false);
     }
+    // Asking Claude takes a moment, and the app can be closed in it.
+    if (stopped()) throw new EngineFailedError("Stopped because the app is shutting down.", "failed");
     if (!claimCliCall(deps.db, ctx.batchId)) {
       const row = deps.db.prepare("SELECT cli_calls_budget AS b FROM batches WHERE id = ?").get(ctx.batchId);
       const budget = typeof row?.["b"] === "number" ? row["b"] : 0;
@@ -172,7 +202,7 @@ export async function callEngine<T>(deps: EngineCallDeps, ctx: CallContext, req:
     }
 
     const startedAt = deps.now();
-    const res = await callEngineOnce(deps, tool, req);
+    const res = await callOnce(deps, tool, req);
     recordCliCall(deps.db, {
       batchId: ctx.batchId,
       bot: ctx.bot,
@@ -188,7 +218,7 @@ export async function callEngine<T>(deps: EngineCallDeps, ctx: CallContext, req:
 
     if (res.outcome === "quota") throw new QuotaError(res.message, req.engine, res.resetAt);
     if (res.outcome === "auth") throw new SignInLostError(res.message, req.engine);
-    if (!res.retryable || attempt >= ctx.maxRetries || req.signal?.aborted === true) {
+    if (!res.retryable || attempt >= ctx.maxRetries || stopped()) {
       throw new EngineFailedError(res.message, res.outcome);
     }
     ctx.onRetry?.(`Try ${attempt + 1} failed (${res.message}). Trying again.`);

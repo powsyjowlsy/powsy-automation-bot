@@ -41,8 +41,8 @@ const LABELS: Readonly<Record<ConnectionState, string>> = {
 /** The label says all there is to say in these states. */
 const NO_DETAIL: ReadonlySet<ConnectionState> = new Set(["signing-in", "disconnecting"]);
 
-function StateIcon({ state }: { readonly state: ConnectionState }): ReactElement {
-  if (state === "connected") return <CheckIcon className="icon icon-ok" />;
+function StateIcon({ state, toFix }: { readonly state: ConnectionState; readonly toFix: boolean }): ReactElement {
+  if (state === "connected") return toFix ? <WarnIcon className="icon icon-warn" /> : <CheckIcon className="icon icon-ok" />;
   if (state === "wrong-account") return <FailIcon className="icon icon-fail" />;
   if (state === "not-installed" || state === "not-signed-in") return <IdleIcon className="icon" />;
   if (state === "unknown") return <WarnIcon className="icon icon-warn" />;
@@ -134,6 +134,7 @@ function Card({ connection }: { readonly connection: Connection }): ReactElement
   );
 
   const endsSoon = signInEndsAt !== null && Date.parse(signInEndsAt) - Date.now() <= SHOW_END_WITHIN_MS;
+  const noQuota = state === "connected" && engine === "claude-cli" && quota === null && !refreshing;
 
   return (
     <section ref={box} className="connection" aria-labelledby={titleId} {...focus}>
@@ -142,7 +143,7 @@ function Card({ connection }: { readonly connection: Connection }): ReactElement
           {name}
         </h3>
         <p className="connection-state">
-          <StateIcon state={state} />
+          <StateIcon state={state} toFix={fix !== null} />
           <span className="connection-label">{LABELS[state]}</span>
         </p>
       </div>
@@ -152,6 +153,13 @@ function Card({ connection }: { readonly connection: Connection }): ReactElement
 
       {!NO_DETAIL.has(state) && <p className="muted connection-text">{detail}</p>}
       {fix !== null && <p className="connection-text">{fix}</p>}
+      {fix?.includes(CLAUDE_USAGE_URL) === true && !noQuota && (
+        <p className="connection-text">
+          <a className="connection-link" href={CLAUDE_USAGE_URL} target="_blank" rel="noreferrer">
+            Open Claude&apos;s usage settings
+          </a>
+        </p>
+      )}
       {engine === "claude-cli" && state === "not-signed-in" && !wasConnected() && (
         <p className="connection-text">
           Powsy now keeps its own Claude sign-in, so please sign in once here. Your normal Claude Code sign-in is not changed.
@@ -160,7 +168,7 @@ function Card({ connection }: { readonly connection: Connection }): ReactElement
       {endsSoon && <p className="connection-text">Your Claude sign-in ends on {formatManila(signInEndsAt)} (Manila time).</p>}
 
       {state === "connected" && quota !== null && quota.length > 0 && <QuotaList name={name} rows={quota} />}
-      {state === "connected" && engine === "claude-cli" && quota === null && !refreshing && (
+      {noQuota && (
         <p className="connection-text">
           Claude doesn&apos;t report this here.{" "}
           <a className="connection-link" href={CLAUDE_USAGE_URL} target="_blank" rel="noreferrer">

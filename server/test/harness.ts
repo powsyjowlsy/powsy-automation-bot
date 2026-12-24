@@ -8,8 +8,9 @@ import { openDatabase, type Db } from "../src/db/database.js";
 import { MIGRATIONS, runMigrations, type Migration } from "../src/db/migrations.js";
 import { agyConfigPath, agySettingsPath } from "../src/engines/agyConfig.js";
 import { createClaudeStarter, type ClaudeStarter } from "../src/engines/claudeStart.js";
+import { ClaudeUsage } from "../src/engines/claudeUsage.js";
 import { Connections, type ConnectionsDeps } from "../src/engines/connections.js";
-import type { EngineMonitor } from "../src/engines/detect.js";
+import { usesOwnPlan, type AccountMonitor, type Accounts } from "../src/engines/detect.js";
 import { Pipeline } from "../src/pipeline/orchestrator.js";
 import type { RunOptions, RunResult } from "../src/proc/run.js";
 import type { SignInWindow, SignInWindowOptions, WindowEnd } from "../src/proc/signInWindow.js";
@@ -39,6 +40,7 @@ export interface Call {
   readonly stdin: string | undefined;
   /** The Claude folder the program was given. Undefined for every other program. */
   readonly claudeFolder: string | undefined;
+  readonly timeoutMs: number;
 }
 
 export const PROBE_MP4 = JSON.stringify({
@@ -99,7 +101,7 @@ export interface Harness {
   readonly calls: Call[];
   /** Another one after `restart`. */
   readonly pipeline: Pipeline;
-  readonly engines: EngineMonitor;
+  readonly engines: AccountMonitor;
   /** Programs that are not installed. */
   readonly missing: Set<string>;
   clock: Date;
@@ -107,6 +109,12 @@ export interface Harness {
   report: EngineReport;
   /** Makes a fresh engine check. By default it finds what the last one found. */
   check: () => EngineReport | Promise<EngineReport>;
+  /** The newest engine check, as the engine monitor gives it. */
+  latest: () => EngineReport;
+  /** What is asked before every call to Claude. By default usage credits are off, and nothing is started to find out. */
+  claudeUsage: Pick<ClaudeUsage, "ensure">;
+  /** What the tools last said about their sign-ins. By default nobody has asked them. */
+  accounts: () => Accounts | null;
   agyConfig: string;
   /** Antigravity CLI's own settings file. Null: there is none, as on a fresh install. */
   agySettings: string | null;
@@ -155,6 +163,9 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS, sto
     clock: new Date("2026-12-21T02:00:00.000Z"), // 10:00 in Manila, a Monday
     report: readyReport(true),
     check: () => h.report,
+    latest: () => h.report,
+    claudeUsage: { ensure: () => Promise.resolve("off") },
+    accounts: () => null,
     agyConfig: JSON.stringify({ userSettings: { useAiCredits: false } }),
     agySettings: null,
     probe: () => result({ stdout: PROBE_MP4 }),
@@ -175,7 +186,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS, sto
       if (calls.some((c) => c.command === "/bin/claude" && c.claudeFolder !== claudeFolder)) throw new Error(WRONG_FOLDER);
     },
     run: (command, options) => {
-      const call: Call = { command, args: options.args, cwd: options.cwd, stdin: options.stdin, claudeFolder: options.env?.["CLAUDE_CONFIG_DIR"] };
+      const call: Call = { command, args: options.args, cwd: options.cwd, stdin: options.stdin, claudeFolder: options.env?.["CLAUDE_CONFIG_DIR"], timeoutMs: options.timeoutMs };
       calls.push(call);
       // So every test that reaches Claude also proves it got the app's folder.
       if (command === "/bin/claude" && call.claudeFolder !== claudeFolder) return Promise.reject(new Error(WRONG_FOLDER));
@@ -205,8 +216,12 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS, sto
       return Promise.reject(fileError("ENOENT"));
     },
     engines: {
-      latest: () => h.report,
-      run: async () => h.check(),
+      latest: () => h.latest(),
+      run: async () => {
+        h.report = await h.check();
+        return h.report;
+      },
+      accounts: () => h.accounts(),
     },
     pipeline: undefined as unknown as Pipeline,
   };
@@ -219,6 +234,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS, sto
       run: h.run,
       findExecutable: h.findExecutable,
       claudeStart: h.claudeStart,
+      claudeUsage: { ensure: (signal) => h.claudeUsage.ensure(signal) },
       fileExists: async (file) => {
         try {
           await access(file);
@@ -262,22 +278,32 @@ export function geminiUsage(own: Record<string, unknown> = {}): string {
 
 interface ClaudeUsageParts {
   readonly limits?: readonly unknown[] | null;
+  /** The part about usage credits. Left out, the report says nothing about them. */
+  readonly extra?: unknown;
   readonly cost?: Record<string, unknown>;
   readonly resultLine?: boolean;
 }
 
 /** The lines Claude Code prints for `/usage`, in the documented shape. The numbers are made up. */
-export function claudeUsage({ limits, cost = {}, resultLine = true }: ClaudeUsageParts = {}): string {
+export function claudeUsage({ limits, extra, cost = {}, resultLine = true }: ClaudeUsageParts = {}): string {
   const usual = [
     { kind: "session", group: "session", percent: 25, resets_at: "2026-12-24T09:00:00Z", scope: null, severity: "normal", is_active: true },
     { kind: "weekly_all", group: "weekly", percent: 50, resets_at: null, scope: null, severity: "normal", is_active: false },
   ];
   const lines: unknown[] = [
     { type: "system", subtype: "init", session_id: "made-up" },
-    { type: "assistant", message: { content: [] }, usage_report: { rate_limits: { limits: limits === undefined ? usual : limits } } },
+    { type: "assistant", message: { content: [] }, usage_report: { rate_limits: { limits: limits === undefined ? usual : limits, extra_usage: extra } } },
   ];
   if (resultLine) lines.push({ type: "result", subtype: "success", is_error: false, num_turns: 0, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, ...cost });
   return `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`;
+}
+
+/** The part of that report about usage credits. The amounts are made up. */
+export const extraUsage = (is_enabled: unknown): Record<string, unknown> => ({ is_enabled, monthly_limit: 5000, used_credits: 1200, utilization: 24, currency: "USD" });
+
+/** Asks the harness's Claude about the plan, as the app does. */
+export function claudeUsageFor(h: Harness, engines: AccountMonitor, run: ConnectionsDeps["run"] = h.run): ClaudeUsage {
+  return new ClaudeUsage({ db: h.db, run, claudeStart: h.claudeStart, folder: quotaCheckDir(h.dataDir), mayAsk: () => usesOwnPlan(engines, "claude-cli"), now: () => h.clock });
 }
 
 /** Stands in for the sign-in window. It only notes what it was asked to open, and starts nothing. */
@@ -323,17 +349,17 @@ export const APP_VERSION = "9.8.7";
 export function connectionsFor(h: Harness, own: Partial<ConnectionsDeps> = {}): Connections {
   return new Connections({
     db: h.db,
-    engines: { ...h.engines, accounts: () => null },
+    engines: h.engines,
     pipeline: h.pipeline,
     worker: { isRunning: () => false, whenIdle: () => Promise.resolve(true), kick: () => undefined },
     env: { PATH: "/bin" },
     claudeStart: h.claudeStart,
+    claudeUsage: claudeUsageFor(h, own.engines ?? h.engines, own.run),
     findExecutable: h.findExecutable,
     run: h.run,
     openWindow: () => {
       throw new Error("This test expects no sign-in window.");
     },
-    quotaDir: quotaCheckDir(h.dataDir),
     appVersion: APP_VERSION,
     now: () => h.clock,
     ...own,

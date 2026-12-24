@@ -44,6 +44,8 @@ export type EngineAttempt<T> =
       readonly ok: false;
       readonly outcome: Exclude<CliCallOutcome, "ok">;
       readonly message: string;
+      /** The CLI did its work, but the answer has the wrong shape. */
+      readonly answered: boolean;
       /** Worth trying again with the same request. Quota and sign-in problems are not. */
       readonly retryable: boolean;
       /** When the subscription quota resets, if the CLI said. */
@@ -141,13 +143,18 @@ const AgyOutputSchema = z
   })
   .loose();
 
-const AUTH_RE = /not logged in|please run \/login|log ?in again|sign ?in again|invalid api key|unauthori[sz]ed|authentication (?:failed|error)|\b401\b/i;
+/** The message of every call that found nobody signed in. */
+export const NOT_SIGNED_IN = "The CLI is not signed in.";
+
+const AUTH_RE =
+  /not (?:logged|signed) in|please run \/login|log ?in (?:again|expired)|sign ?in again|invalid api key|unauthori[sz]ed|failed to authenticate|authentication (?:failed|error|required)|\b401\b/i;
 const QUOTA_RE = /usage limit|limit reached|hit your limit|quota|rate.?limit|resource.?exhausted|too many requests|\b429\b/i;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const LINK_RE = /https?:\/\/[^\s"'<>]+/gi;
 
-/** Short, single-line and without email addresses, for logs and the call ledger. */
+/** Short, single-line and without email addresses or links, for logs and the call ledger. */
 export function tidyMessage(text: string): string {
-  const clean = text.replace(EMAIL_RE, "[email]").replace(/\s+/g, " ").trim();
+  const clean = text.replace(LINK_RE, "[link]").replace(EMAIL_RE, "[email]").replace(/\s+/g, " ").trim();
   return clean.length > 300 ? `${clean.slice(0, 297)}...` : clean;
 }
 
@@ -188,6 +195,8 @@ interface Parsed {
   readonly succeeded: boolean;
   readonly structured: unknown;
   readonly errorText: string;
+  /** The service's own error number, such as 529. */
+  readonly errorStatus: number | null;
   readonly usage: EngineUsage;
 }
 
@@ -201,6 +210,7 @@ function parseOutput(engine: EngineId, stdout: string): Parsed | null {
       succeeded: !d.is_error && d.subtype === "success",
       structured: d.structured_output,
       errorText: `${d.subtype} ${d.result ?? ""} ${d.api_error_status ?? ""}`,
+      errorStatus: typeof d.api_error_status === "number" ? d.api_error_status : null,
       usage: {
         inputTokens: sum(d.usage?.input_tokens, d.usage?.cache_creation_input_tokens, d.usage?.cache_read_input_tokens),
         outputTokens: d.usage?.output_tokens ?? null,
@@ -216,6 +226,7 @@ function parseOutput(engine: EngineId, stdout: string): Parsed | null {
     // Some agy versions may leave structured_output out and put the JSON in response.
     structured: d.structured_output ?? (typeof d.response === "string" ? parseJson(d.response) : undefined),
     errorText: `${d.status} ${errorText(d.error)}`,
+    errorStatus: null,
     usage: {
       inputTokens: sum(d.usage?.input_tokens, d.usage?.cache_read_tokens),
       outputTokens: d.usage?.output_tokens ?? null,
@@ -234,7 +245,7 @@ export async function callEngineOnce<T>(deps: EngineRunDeps, tool: ToolStart, re
     retryable: boolean,
     usage: EngineUsage = noUsage,
     resetAt: Date | null = null,
-  ): EngineAttempt<T> => ({ ok: false, outcome, message: tidyMessage(message), retryable, resetAt, usage, durationMs: elapsed() });
+  ): Exclude<EngineAttempt<T>, { ok: true }> => ({ ok: false, outcome, message: tidyMessage(message), answered: false, retryable, resetAt, usage, durationMs: elapsed() });
 
   const limit = req.engine === "claude-cli" ? MAX_CLAUDE_PROMPT_CHARS : MAX_AGY_PROMPT_CHARS;
   if (req.prompt.length > limit) return fail("failed", `The prompt is ${req.prompt.length} characters; the limit is ${limit}.`, false);
@@ -262,23 +273,23 @@ export async function callEngineOnce<T>(deps: EngineRunDeps, tool: ToolStart, re
 
   if (parsed === null || !parsed.succeeded || res.exitCode !== 0) {
     const usage = parsed?.usage ?? noUsage;
-    // Without the CLI's own words: they can hold a sign-in link or code, and this message is stored.
-    if (AUTH_RE.test(problemText)) return fail("auth", "The CLI is not signed in.", false, usage);
-    if (QUOTA_RE.test(problemText)) {
-      return fail("quota", `Subscription limit reached: ${problemText}`, false, usage, parseResetAt(problemText, deps.now()));
-    }
+    const exitCode = `exit code ${res.exitCode ?? "none"}`;
+    // Never the CLI's own words: they can hold a name, a sign-in link or a code, and these messages are stored.
+    if (AUTH_RE.test(problemText)) return fail("auth", NOT_SIGNED_IN, false, usage);
+    if (QUOTA_RE.test(problemText)) return fail("quota", "The usage limit is reached.", false, usage, parseResetAt(problemText, deps.now()));
     if (parsed === null) {
       return res.stdout.trim().length === 0
-        ? fail("failed", `The CLI printed nothing (exit code ${res.exitCode ?? "none"}). ${res.stderr}`, true)
+        ? fail("failed", `The CLI ended without an answer (${exitCode}).`, true)
         : fail("bad-output", "The CLI's output was not the JSON it should print.", true);
     }
-    return fail("failed", `The CLI reported an error: ${problemText}`, true, usage);
+    return fail("failed", `The CLI reported an error (${parsed.errorStatus === null ? "" : `status ${parsed.errorStatus}, `}${exitCode}).`, true, usage);
   }
 
   const value = req.schema.safeParse(parsed.structured);
   if (!value.success) {
     const first = value.error.issues[0];
-    return fail("bad-output", `The answer did not match the expected shape (${first?.path.join(".") ?? ""}: ${first?.message ?? "invalid"}).`, true, parsed.usage);
+    const message = `The answer did not match the expected shape (${first?.path.join(".") ?? ""}: ${first?.message ?? "invalid"}).`;
+    return { ...fail("bad-output", message, true, parsed.usage), answered: true };
   }
   return { ok: true, value: value.data, usage: parsed.usage, durationMs: elapsed() };
 }

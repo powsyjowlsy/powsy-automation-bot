@@ -44,7 +44,7 @@ export type Connection = z.infer<typeof ConnectionSchema>;
 
 /** Why all work is paused, and since when. Only the user ends a hold. */
 export const HoldSchema = z.strictObject({
-  reason: z.enum(["sign-in-lost", "disconnect"]),
+  reason: z.enum(["sign-in-lost", "disconnect", "extra-usage"]),
   engine: EngineIdSchema,
   at: z.iso.datetime(),
 });

@@ -6,8 +6,9 @@ import { hasOpenJobs } from "../pipeline/queue.js";
 import { childEnv, type ChildEnv, type RunOptions, type RunResult } from "../proc/run.js";
 import { CLAUDE_SIGN_IN, GEMINI_SIGN_IN, SignInWindowError, type SignInArgs, type SignInWindow, type SignInWindowOptions, type WindowEnd } from "../proc/signInWindow.js";
 import type { ClaudeStarter } from "./claudeStart.js";
-import type { AccountMonitor, ClaudeAccount, ClaudeMethod, GeminiAccount } from "./detect.js";
-import { askClaudeQuota, askGeminiQuota, type QuotaAnswer } from "./quota.js";
+import { EXTRA_USAGE_ON, EXTRA_USAGE_UNKNOWN, type ClaudeUsage } from "./claudeUsage.js";
+import { usesOwnPlan, type AccountMonitor, type ClaudeAccount, type ClaudeMethod, type GeminiAccount } from "./detect.js";
+import { askGeminiQuota, costMessage, type ExtraUsage, type QuotaAnswer } from "./quota.js";
 
 /*
  * Signing in and out of the two accounts from inside the app. One thing at a time: whoever
@@ -35,11 +36,10 @@ export interface ConnectionsDeps {
   readonly worker: { readonly isRunning: () => boolean; readonly whenIdle: () => Promise<boolean>; readonly kick: () => void };
   readonly env: NodeJS.ProcessEnv;
   readonly claudeStart: ClaudeStarter;
+  readonly claudeUsage: ClaudeUsage;
   readonly findExecutable: (name: string) => Promise<string | null>;
   readonly run: (command: string, options: RunOptions) => Promise<RunResult>;
   readonly openWindow: (options: SignInWindowOptions) => SignInWindow;
-  /** An empty folder of the app, for asking Claude about its quota. */
-  readonly quotaDir: string;
   readonly appVersion: string;
   readonly now: () => Date;
 }
@@ -123,7 +123,20 @@ const UNKNOWN_CLAUDE: Readonly<Record<Extract<ClaudeAccount, { state: "unknown" 
   unreadable: ["Claude Code's answer could not be read.", "Update Claude Code, then press Check again."],
 };
 
-function claudeWords(account: ClaudeAccount): Told {
+/** `extra` is null before Claude was asked. Then nothing is said about it. */
+function claudePlanWords(extra: ExtraUsage | null): Told {
+  const signedIn = "Signed in with your Claude plan.";
+  switch (extra) {
+    case "on":
+      return told("connected", `Signed in, but Claude stays off for now. ${EXTRA_USAGE_ON.problem}`, EXTRA_USAGE_ON.fix);
+    case "unknown":
+      return told("connected", `${signedIn} ${EXTRA_USAGE_UNKNOWN.problem}`, EXTRA_USAGE_UNKNOWN.fix);
+    default:
+      return told("connected", signedIn);
+  }
+}
+
+function claudeWords(account: ClaudeAccount, extra: ExtraUsage | null): Told {
   switch (account.state) {
     case "not-installed":
       return notInstalled("claude-cli");
@@ -132,7 +145,7 @@ function claudeWords(account: ClaudeAccount): Told {
     case "unknown":
       return told("unknown", ...UNKNOWN_CLAUDE[account.why]);
     case "signed-in":
-      return account.method === "claude.ai" ? told("connected", "Signed in with your Claude plan.") : told("wrong-account", ...WRONG_CLAUDE[account.method]);
+      return account.method === "claude.ai" ? claudePlanWords(extra) : told("wrong-account", ...WRONG_CLAUDE[account.method]);
   }
 }
 
@@ -181,9 +194,10 @@ export class Connections {
   private closing = false;
   /** Asking for the quota, and how to stop it. */
   private quotaRead: { readonly stop: AbortController; readonly over: Promise<unknown> } | null = null;
-  private readonly quota = new Map<EngineId, readonly QuotaRow[]>();
-  /** Tools whose quota check cost something. They are not asked again until the app restarts. */
-  private readonly quotaCosts = new Set<EngineId>();
+  /** What is left of the Google AI plan. For Claude, `claudeUsage` holds it. */
+  private geminiQuota: readonly QuotaRow[] | null = null;
+  /** Gemini's quota check cost something. It is not asked again until the app restarts. */
+  private geminiQuotaCosts = false;
   private readonly notes = new Map<EngineId, Note>();
 
   constructor(private readonly deps: ConnectionsDeps) {}
@@ -256,7 +270,7 @@ export class Connections {
     this.closing = true;
     this.quotaRead?.stop.abort();
     this.action?.stop.abort();
-    await Promise.all([this.quotaRead?.over, this.action?.tool]);
+    await Promise.all([this.quotaRead?.over, this.deps.claudeUsage.pause(), this.action?.tool]);
   }
 
   /** Asked again after every wait, because the app can start closing at any time. */
@@ -285,13 +299,18 @@ export class Connections {
     try {
       const tool = await this.prepare(engine, job);
       this.notes.delete(engine);
-      this.quota.delete(engine);
+      if (engine === "antigravity-cli") this.geminiQuota = null;
       action.over = this.perform(action, job, tool);
     } catch (err) {
-      this.action = null;
+      this.endAction();
       throw err;
     }
     return this.report();
+  }
+
+  private endAction(): void {
+    this.action = null;
+    if (!this.isClosing()) this.deps.claudeUsage.resume();
   }
 
   /** Finds the tool. Refuses what makes no sense, but only after asking the tool again. */
@@ -299,6 +318,7 @@ export class Connections {
     // The tool must not be asked for its quota while its account changes.
     this.quotaRead?.stop.abort();
     await this.quotaRead?.over;
+    if (engine === "claude-cli") await this.deps.claudeUsage.pause();
 
     const { name } = ACCOUNTS[engine];
     let tool: Tool | null;
@@ -342,7 +362,7 @@ export class Connections {
       // For example the Bot log can't be written. A check that is cut off by closing is fine.
       if (!this.isClosing()) console.error(`Changing the ${ACCOUNTS[action.engine].name} sign-in went wrong:`, err);
     } finally {
-      this.action = null;
+      this.endAction();
     }
   }
 
@@ -359,6 +379,7 @@ export class Connections {
     if (this.isClosing()) return false;
 
     action.state = "disconnecting";
+    if (engine === "claude-cli") this.deps.claudeUsage.forget();
     // How the command ends says nothing for sure, so only the status that follows counts.
     const ended = this.deps.run(tool.command, { args: signOut, env: tool.env, timeoutMs: SIGN_OUT_LIMIT_MS, maxOutputBytes: SMALL_OUTPUT }).then(
       () => undefined,
@@ -390,6 +411,7 @@ export class Connections {
     if (this.isClosing()) return;
     const { engine } = action;
     action.state = "signing-in";
+    if (engine === "claude-cli") this.deps.claudeUsage.forget();
     const window = this.showWindow(action, tool);
     action.tool = window;
     const end = await window;
@@ -450,7 +472,7 @@ export class Connections {
     await this.deps.engines.run({ deep: false });
     if (this.action !== null || this.isClosing()) return;
     const stop = new AbortController();
-    const over = Promise.all(ENGINE_IDS.map((engine) => this.readQuota(engine, stop.signal)));
+    const over = Promise.all([this.deps.claudeUsage.read(stop.signal), this.readGeminiQuota(stop.signal)]);
     const read = { stop, over };
     this.quotaRead = read;
     await over;
@@ -458,39 +480,23 @@ export class Connections {
   }
 
   /** Keeps what is left of the plan, or nothing when the tool doesn't tell. Never rejects. */
-  private async readQuota(engine: EngineId, signal: AbortSignal): Promise<void> {
-    const answer = await this.askQuota(engine, signal);
+  private async readGeminiQuota(signal: AbortSignal): Promise<void> {
+    const answer = await this.askGemini(signal);
     if (answer.usedPlan) {
-      this.quotaCosts.add(engine);
-      this.log(`Asking ${ACCOUNTS[engine].name} how much quota is left used some of your plan, so Powsy won't ask again until it restarts.`);
+      this.geminiQuotaCosts = true;
+      this.log(costMessage("Gemini"));
     }
-    if (answer.rows !== null) this.quota.set(engine, answer.rows);
-    else if (!signal.aborted || answer.usedPlan) this.quota.delete(engine);
+    if (!signal.aborted || answer.usedPlan) this.geminiQuota = answer.rows;
   }
 
-  private async askQuota(engine: EngineId, signal: AbortSignal): Promise<QuotaAnswer> {
-    if (this.quotaCosts.has(engine) || !this.mayAskQuota(engine)) return NO_QUOTA;
-    const { run, quotaDir } = this.deps;
+  private async askGemini(signal: AbortSignal): Promise<QuotaAnswer> {
+    if (this.geminiQuotaCosts || !usesOwnPlan(this.deps.engines, "antigravity-cli")) return NO_QUOTA;
     try {
-      const tool = await this.findTool(engine);
-      if (tool === null || signal.aborted) return NO_QUOTA;
-      return engine === "claude-cli" ? await askClaudeQuota(run, tool, quotaDir, signal) : await askGeminiQuota(run, tool.command, signal);
+      const agy = await this.deps.findExecutable("agy");
+      return agy === null || signal.aborted ? NO_QUOTA : await askGeminiQuota(this.deps.run, agy, signal);
     } catch {
-      return NO_QUOTA; // Claude's folder can't be made. The check says so already.
+      return NO_QUOTA; // It could not be looked for. The page says that nothing is reported.
     }
-  }
-
-  /** Only an account that is used through its own plan is asked, and never while an API key is set. */
-  private mayAskQuota(engine: EngineId): boolean {
-    const keys = this.deps.engines.latest()?.checks.find((c) => c.id === "api-keys-env");
-    if (keys?.status === "fail") return false;
-    const accounts = this.deps.engines.accounts();
-    if (engine === "claude-cli") {
-      const claude = accounts?.[engine];
-      return claude?.state === "signed-in" && claude.method === "claude.ai";
-    }
-    const gemini = accounts?.[engine];
-    return gemini?.state === "signed-in" && gemini.billing.state === "off";
   }
 
   /* ---------- What the page sees ---------- */
@@ -502,8 +508,9 @@ export class Connections {
     const note = this.notes.get(engine);
     const words = note?.state === found.state ? { ...found, detail: note.detail, fix: note.fix ?? found.fix } : found;
     if (found.state !== "connected") return { engine, ...words, signInEndsAt: null, quota: null };
-    const rows = this.quota.get(engine);
-    return { engine, ...words, signInEndsAt: engine === "claude-cli" ? this.claudeEndsAt() : null, quota: rows === undefined ? null : [...rows] };
+    const claude = engine === "claude-cli";
+    const rows = claude ? this.deps.claudeUsage.rows() : this.geminiQuota;
+    return { engine, ...words, signInEndsAt: claude ? this.claudeEndsAt() : null, quota: rows === null ? null : [...rows] };
   }
 
   /** What the tool said when it was last asked. */
@@ -511,7 +518,7 @@ export class Connections {
     const accounts = this.deps.engines.accounts();
     const claude = accounts?.["claude-cli"] ?? null;
     const gemini = accounts?.["antigravity-cli"] ?? null;
-    if (engine === "claude-cli") return claude === null ? wordsWhile("checking", engine) : claudeWords(claude);
+    if (engine === "claude-cli") return claude === null ? wordsWhile("checking", engine) : claudeWords(claude, this.deps.claudeUsage.extra());
     return gemini === null ? wordsWhile("checking", engine) : geminiWords(gemini);
   }
 

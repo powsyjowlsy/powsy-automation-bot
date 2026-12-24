@@ -41,7 +41,7 @@ describe("help modals", () => {
       "When the batch is done and the audit passes, press Hand to Claude. Copy the prompt into Claude in Chrome; it uploads and schedules each post and asks you before any sign-in, payment or new terms.",
       "After Claude has uploaded them, press Mark as handed so the posts aren't offered again.",
     ]);
-    expect(screen.getByText("A video usually takes 3 AI calls on your subscriptions, plus one for each re-edit. The Bot Manager stops a batch at its AI call budget (40 by default). Your original videos are never changed.")).toBeTruthy();
+    expect(screen.getByText("A video usually takes 3 AI calls on your Claude plan or your Google AI plan, plus one for each re-edit. The Bot Manager stops a batch at its AI call budget (40 by default). Your original videos are never changed.")).toBeTruthy();
   });
 
   it("Setup guide starts with what is needed, then installing, then the sign-in buttons", () => {
@@ -57,6 +57,7 @@ describe("help modals", () => {
       "Antigravity CLI (optional, for Gemini): install it from antigravity.google. Without it, Claude looks at still frames and can't hear speech.",
       "FFmpeg: on Windows run winget install Gyan.FFmpeg; on a Mac run brew install ffmpeg.",
       "Open AI Engines and press Sign in to Claude Code. For Gemini, press Sign in to Antigravity. A window opens; finish signing in there.",
+      "For Claude, turn off Usage credits (also called extra usage) at claude.ai/settings/usage. Powsy won't call Claude while they are on.",
       "For Gemini, turn off paid credits. Open a terminal (on Windows, press Start, type Terminal and press Enter). Type agy and press Enter. Type /config and press Enter, turn Use AI Credits off, then close the terminal. Powsy won't call Gemini while it is on.",
       "Don't set ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY. Powsy won't start a batch while one is set.",
       "Claude in Chrome: install the extension and sign in, for Hand to Claude.",

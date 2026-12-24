@@ -8,7 +8,7 @@ import { readTime } from "./toolTime.js";
  * How much of each plan is left, as the official tools report it. Both commands were measured
  * at zero turns and zero tokens. That is checked again on every answer, because a later version
  * of a tool could treat the same words as a prompt. Only a name, a window, the share that is
- * left and the reset time are kept.
+ * left and the reset time are kept, and for Claude whether usage credits are on.
  */
 
 export interface QuotaAnswer {
@@ -18,8 +18,20 @@ export interface QuotaAnswer {
   readonly usedPlan: boolean;
 }
 
+/** Whether Claude can go on past the plan's limits, which costs extra. Unknown must never be shown as off. */
+export type ExtraUsage = "on" | "off" | "unknown";
+
+export interface ClaudeAnswer extends QuotaAnswer {
+  readonly extraUsage: ExtraUsage;
+}
+
 const NOTHING: QuotaAnswer = { rows: null, usedPlan: false };
+/** Claude could not be asked, or gave no answer that can be read. */
+export const NO_CLAUDE_ANSWER: ClaudeAnswer = { ...NOTHING, extraUsage: "unknown" };
 const MAX_ROWS = 20;
+
+/** For the Bot log, after a check that wasn't free. */
+export const costMessage = (name: string): string => `Asking ${name} how much quota is left used some of your plan, so Powsy won't ask again until it restarts.`;
 
 /* ---------- Shared parts ---------- */
 
@@ -107,6 +119,10 @@ const LimitSchema = z.object({
 const UsageReportSchema = z.object({
   usage_report: z.object({ rate_limits: z.object({ limits: z.array(z.unknown()) }) }),
 });
+/** Apart from the limits, so that a change in one part doesn't hide the other. */
+const ExtraUsageSchema = z.object({
+  usage_report: z.object({ rate_limits: z.object({ extra_usage: z.object({ is_enabled: z.boolean() }) }) }),
+});
 const ResultSchema = CostSchema.extend({ type: z.literal("result") });
 
 function claudeRow(raw: unknown): QuotaRow[] {
@@ -129,20 +145,30 @@ function claudeRow(raw: unknown): QuotaRow[] {
   }
 }
 
+function extraUsageIn(lines: readonly unknown[]): ExtraUsage {
+  const said = lines.flatMap((line) => {
+    const report = ExtraUsageSchema.safeParse(line);
+    return report.success ? [report.data.usage_report.rate_limits.extra_usage.is_enabled] : [];
+  });
+  if (said.length === 0) return "unknown";
+  return said.includes(true) ? "on" : "off";
+}
+
 /** Reads the lines that Claude Code prints for `/usage`. */
-export function parseClaudeUsage(text: string): QuotaAnswer {
+export function parseClaudeUsage(text: string): ClaudeAnswer {
   const lines = text.split("\n").map(parseLine);
   const results = lines.flatMap((line) => {
     const parsed = ResultSchema.safeParse(line);
     return parsed.success ? [parsed.data] : [];
   });
-  if (results.length === 0) return NOTHING;
-  if (results.some(usedPlan)) return { rows: null, usedPlan: true };
+  if (results.length === 0) return NO_CLAUDE_ANSWER;
+  if (results.some(usedPlan)) return { ...NO_CLAUDE_ANSWER, usedPlan: true };
+  const extraUsage = extraUsageIn(lines);
   for (const line of lines) {
     const report = UsageReportSchema.safeParse(line);
-    if (report.success) return answer(report.data.usage_report.rate_limits.limits.flatMap(claudeRow));
+    if (report.success) return { ...answer(report.data.usage_report.rate_limits.limits.flatMap(claudeRow)), extraUsage };
   }
-  return NOTHING;
+  return { ...NOTHING, extraUsage };
 }
 
 /* ---------- Asking ---------- */
@@ -153,29 +179,29 @@ const MAX_OUTPUT = 1024 * 1024;
 
 type Run = (command: string, options: RunOptions) => Promise<RunResult>;
 
-async function ask(run: Run, command: string, options: RunOptions, parse: (text: string) => QuotaAnswer): Promise<QuotaAnswer> {
+async function ask<T extends QuotaAnswer>(run: Run, command: string, options: RunOptions, parse: (text: string) => T, nothing: T): Promise<T> {
   try {
     const res = await run(command, { ...options, maxOutputBytes: MAX_OUTPUT });
     return parse(res.stdout);
   } catch {
-    return NOTHING; // It could not be started. The page says that nothing is reported.
+    return nothing; // It could not be started. The page says that nothing is reported.
   }
 }
 
 export function askGeminiQuota(run: Run, command: string, signal: AbortSignal): Promise<QuotaAnswer> {
-  return ask(run, command, { args: GEMINI_USAGE, timeoutMs: 20_000, signal }, parseGeminiUsage);
+  return ask(run, command, { args: GEMINI_USAGE, timeoutMs: 20_000, signal }, parseGeminiUsage, NOTHING);
 }
 
 /**
  * `folder` belongs to the app and stays empty. Claude Code reads settings and instructions from
  * the folder it is started in, so anything in there means it is not started.
  */
-export async function askClaudeQuota(run: Run, start: { readonly command: string; readonly env: ChildEnv }, folder: string, signal: AbortSignal): Promise<QuotaAnswer> {
+export async function askClaudeQuota(run: Run, start: { readonly command: string; readonly env: ChildEnv }, folder: string, signal: AbortSignal): Promise<ClaudeAnswer> {
   try {
     await mkdir(folder, { recursive: true });
-    if ((await readdir(folder)).length > 0) return NOTHING;
+    if ((await readdir(folder)).length > 0) return NO_CLAUDE_ANSWER;
   } catch {
-    return NOTHING; // Without the folder it can't be asked safely.
+    return NO_CLAUDE_ANSWER; // Without the folder it can't be asked safely.
   }
-  return ask(run, start.command, { args: CLAUDE_USAGE, env: start.env, cwd: folder, timeoutMs: 30_000, signal }, parseClaudeUsage);
+  return ask(run, start.command, { args: CLAUDE_USAGE, env: start.env, cwd: folder, timeoutMs: 30_000, signal }, parseClaudeUsage, NO_CLAUDE_ANSWER);
 }

@@ -277,6 +277,35 @@ describe("quota and the sign-in's end", () => {
     expect(screen.queryByRole("list", { name: /quota/ })).toBeNull();
   });
 
+  it("shows why Claude stays off while usage credits are on, with the way to turn them off", async () => {
+    server.report = makeReport({
+      detail: "Signed in, but Claude stays off for now. Usage credits (also called extra usage) are on in Claude, so work past your plan's limits costs extra.",
+      fix: 'Turn off "Usage credits" in Claude under Settings > Usage, at https://claude.ai/settings/usage, then press Check again.',
+      quota: rows,
+    });
+    await show(<ConnectionCard engine="claude-cli" />);
+    expect(screen.getByText(/^Signed in, but Claude stays off for now\./)).toBeTruthy();
+    expect(screen.getByText(/^Turn off "Usage credits"/)).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Open Claude's usage settings" });
+    expect(link.getAttribute("href")).toBe("https://claude.ai/settings/usage");
+    expect(link.getAttribute("rel")).toBe("noreferrer");
+    expect(claudeCard().querySelector(".connection-state .icon-warn")).not.toBeNull();
+    expect(claudeCard().querySelector(".connection-state .icon-ok")).toBeNull();
+  });
+
+  it("has one link to the same page, not two", async () => {
+    server.report = makeReport({ fix: 'To use only your plan, make sure that "Usage credits" is off in Claude under Settings > Usage, at https://claude.ai/settings/usage.', quota: null });
+    await show(<ConnectionCard engine="claude-cli" />);
+    expect(screen.getAllByRole("link").map((a) => a.textContent)).toEqual(["See your Claude usage"]);
+  });
+
+  it("shows no link to the usage settings when nothing is wrong", async () => {
+    server.report = makeReport({ quota: rows });
+    await show(<ConnectionCard engine="claude-cli" />);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(claudeCard().querySelector(".connection-state .icon-ok")).not.toBeNull();
+  });
+
   it.each([
     ["within 3 days", "2026-12-26T01:00:00.000Z", true],
     ["further away", "2027-01-24T01:00:00.000Z", false],
@@ -400,7 +429,23 @@ describe("keeping up with the server", () => {
       await appStore.getState().loadConnections();
     });
     await flush();
-    expect(server.posts()).toEqual(["/api/connections/refresh"]);
+    // The quota is only asked for when somebody looks at it.
+    expect(server.posts()).toEqual(["/api/engines/check"]);
+    // What the check found is read, also when the server's own report didn't change by itself.
+    expect(reads()).toBe(4);
+  });
+
+  it("checks again when work is paused for usage credits, but not when the user asked to sign out", async () => {
+    sync();
+    await flush();
+    server.report = makeReport({}, {}, held("claude-cli", "disconnect"));
+    await act(() => appStore.getState().loadConnections());
+    await flush();
+    expect(server.posts()).toEqual([]);
+    server.report = makeReport({}, {}, { ...held("claude-cli", "extra-usage"), at: "2026-12-24T01:05:00.000Z" });
+    await act(() => appStore.getState().loadConnections());
+    await flush();
+    expect(server.posts()).toEqual(["/api/engines/check"]);
   });
 
   it("does not let an older read undo what a button press answered", async () => {
@@ -436,6 +481,24 @@ describe("the pause banner", () => {
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("Work goes on.");
     expect(document.activeElement).toBe(screen.getByRole("status").parentElement);
+  });
+
+  it.each([
+    ["claude-cli", "Claude"],
+    ["antigravity-cli", "Gemini"],
+  ] as const)("does not say that %s was signed out when the user asked for it, because that can have failed", async (engine, name) => {
+    server.report = makeReport({}, {}, held(engine, "disconnect"));
+    await show(<HoldBanner />);
+    expect(screen.getAllByText(`Work is paused because you asked to sign out of ${name}. Your videos are safe.`).length).toBeGreaterThan(0);
+  });
+
+  it("says that usage credits are on, and what to do before Resume", async () => {
+    server.report = makeReport({}, {}, held("claude-cli", "extra-usage"));
+    await show(<HoldBanner />);
+    const words = "Work is paused because usage credits (extra usage) are on in Claude. Your videos are safe. Turn them off in Claude under Settings > Usage, then press Resume.";
+    expect(screen.getAllByText(words).length).toBeGreaterThan(0);
+    expect(screen.getByRole("status").textContent).toBe(words);
+    expect(screen.queryByRole("button", { name: "Go on without Gemini" })).toBeNull();
   });
 
   it("takes the reason why Resume was refused away once the account is back", async () => {

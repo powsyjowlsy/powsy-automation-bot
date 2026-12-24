@@ -12,8 +12,16 @@ const sources = ["client/src", "server/src", "shared/src"].flatMap((folder) =>
 );
 const files = [...sources, "README.md"];
 
-/** The sign-in commands the app replaced with buttons, and plan names it must not assume. */
-const REMOVED = [/run claude\b/i, /agy login/i, /claude auth logout/i, /claude auth login/i, /\b(Claude|Google AI) Pro\b/, /\bPro (login|account|subscription|quota)\b/];
+/** The sign-in commands the app replaced with buttons, and names for the plans that it doesn't use. */
+const REMOVED = [
+  /run claude\b/i,
+  /agy login/i,
+  /claude auth logout/i,
+  /claude auth login/i,
+  /\b(Claude|Google AI) Pro\b/,
+  /\bPro (login|account|subscription|quota)\b/,
+  /\b(your|Claude|Google AI) subscriptions?\b/i,
+];
 
 describe("words", () => {
   it("has files to search", () => {

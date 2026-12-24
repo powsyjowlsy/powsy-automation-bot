@@ -1,15 +1,17 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { ConnectionsReportSchema, DEFAULT_LOADER, type Connection, type ConnectionsReport, type EngineId } from "@powsy/shared";
+import { ConnectionsReportSchema, DEFAULT_LOADER, DEFAULT_MANAGER, type Connection, type ConnectionsReport, type EngineId } from "@powsy/shared";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { quotaCheckDir } from "../src/config.js";
 import { MIGRATIONS } from "../src/db/migrations.js";
+import type { ClaudeUsage } from "../src/engines/claudeUsage.js";
 import type { Connections } from "../src/engines/connections.js";
 import { createEngineMonitor, type AccountMonitor } from "../src/engines/detect.js";
 import { logEngineReport } from "../src/engines/logReport.js";
 import { ingestUpload } from "../src/media/upload.js";
+import { afterEngineCheck } from "../src/pipeline/geminiUse.js";
 import { loadHold, setHold } from "../src/pipeline/hold.js";
 import { hasOpenJobs, jobsForBatch, parkJob } from "../src/pipeline/queue.js";
 import { Worker } from "../src/pipeline/worker.js";
@@ -17,7 +19,8 @@ import type { RunOptions, RunResult } from "../src/proc/run.js";
 import { SignInWindowError } from "../src/proc/signInWindow.js";
 import { TOKEN_HEADER } from "../src/security/localGuard.js";
 import { buildServer } from "../src/server.js";
-import { APP_VERSION, FakeWindows, HOME, claudeUsage, connectionsFor, createHarness, geminiUsage, result, type Harness } from "./harness.js";
+import { saveBotSettings } from "../src/settings/botSettings.js";
+import { APP_VERSION, FakeWindows, HOME, claudeUsage, claudeUsageFor, connectionsFor, createHarness, extraUsage, geminiUsage, result, type Harness } from "./harness.js";
 
 /*
  * Nothing here starts a program: `h.run` is a function that answers from `signedIn`, and
@@ -60,6 +63,8 @@ let monitor: AccountMonitor;
 let worker: Worker;
 let windows: FakeWindows;
 let connections: Connections;
+/** What Claude says about the plan, shared by the cards, the engine check and the batch start. */
+let usage: ClaudeUsage;
 let app: FastifyInstance;
 let answers: string[];
 
@@ -182,7 +187,9 @@ function holdJob(): { open: () => void; ran: () => number } {
 }
 
 function connect(own: Parameters<typeof connectionsFor>[1] = {}): Connections {
-  return connectionsFor(h, { engines: monitor, worker, run, openWindow: windows.open, ...own });
+  usage = claudeUsageFor(h, monitor, run);
+  h.claudeUsage = usage;
+  return connectionsFor(h, { engines: monitor, worker, run, openWindow: windows.open, claudeUsage: usage, ...own });
 }
 
 async function serve(): Promise<FastifyInstance> {
@@ -233,13 +240,16 @@ beforeEach(async () => {
   h.ffmpeg = (call) => (call.args.at(-1) === "-version" ? result({ stdout: "ffmpeg version 7.0" }) : null);
   windows = new FakeWindows();
   monitor = createEngineMonitor(
-    { env: {}, platform: process.platform, homeDir: HOME, findExecutable: h.findExecutable, claudeStart: h.claudeStart, run, readTextFile: h.readTextFile, now: () => h.clock },
-    (report) => {
+    { env: {}, platform: process.platform, homeDir: HOME, findExecutable: h.findExecutable, claudeStart: h.claudeStart, run, readTextFile: h.readTextFile, extraUsage: () => usage.extra(), now: () => h.clock },
+    (report, accounts, changed) => {
       h.report = report;
       logEngineReport(h.db, report);
+      afterEngineCheck(h.db, report, accounts, changed, h.clock);
     },
   );
   h.check = () => monitor.run({ deep: false });
+  h.latest = () => monitor.latest() ?? h.report;
+  h.accounts = () => monitor.accounts();
   worker = new Worker({ db: h.db, pipeline: h.pipeline, now: () => h.clock });
   connections = connect();
   app = await serve();
@@ -311,11 +321,13 @@ describe("what the page sees", () => {
     expect(claude.state).toBe("unknown");
     expect(claude.detail).toContain(words);
     expect(claude.fix).not.toBeNull();
-    expect(monitor.latest()?.engines[CLAUDE]).toBe(instead.get(STATUS[CLAUDE]) instanceof Error || (answer as RunResult).exitCode !== 1);
+    // It could be any account, so it gets no work.
+    expect(monitor.latest()?.engines[CLAUDE]).toBe(false);
+    await expect(startBatch()).rejects.toThrow("The engine check found problems.");
   });
 
   it("leaves the end of Claude's sign-in open when the tool gives none that can be read", async () => {
-    for (const loginExpiresAt of [null, "soon", 7]) {
+    for (const loginExpiresAt of [null, "soon", 7, "+010000-01-01T00:00:00Z", "-000001-12-31T00:00:00Z"]) {
       instead.set(STATUS[CLAUDE], result({ stdout: JSON.stringify({ authMethod: "claude.ai", loginExpiresAt }) }));
       await monitor.run({ deep: false });
       expect(await seeOne(CLAUDE)).toMatchObject({ state: "connected", signInEndsAt: null });
@@ -441,7 +453,7 @@ describe("signing in", () => {
     await act(CLAUDE, "sign-in");
     // The window outlives the app, and the user finishes in it.
     signedIn[CLAUDE] = true;
-    const next = createEngineMonitor({ env: {}, platform: process.platform, homeDir: HOME, findExecutable: h.findExecutable, claudeStart: h.claudeStart, run, readTextFile: h.readTextFile, now: () => h.clock });
+    const next = createEngineMonitor({ env: {}, platform: process.platform, homeDir: HOME, findExecutable: h.findExecutable, claudeStart: h.claudeStart, run, readTextFile: h.readTextFile, extraUsage: () => null, now: () => h.clock });
     await next.run({ deep: false });
     expect(connect({ engines: next }).report().connections[0]).toMatchObject({ engine: CLAUDE, state: "connected" });
   });
@@ -507,7 +519,7 @@ describe("signing in", () => {
   });
 
   it("keeps a failed test prompt of Gemini when a sign-in is refused, or when Claude signs in", async () => {
-    h.agy = () => result({ exitCode: 1, stdout: "{}" });
+    h.agy = (call) => (call.args[0] === "-p" ? result({ exitCode: 1, stdout: "{}" }) : usual(`${call.command} ${call.args.join(" ")}`));
     await monitor.run({ deep: true });
     h.agy = (call) => usual(`${call.command} ${call.args.join(" ")}`);
     signedIn[CLAUDE] = false;
@@ -596,6 +608,8 @@ describe("disconnecting", () => {
     expect(at(STATUS[engine])).toBeGreaterThan(at(SIGN_OUT[engine]));
     const call = h.calls.find((c) => `${c.command} ${c.args.join(" ")}` === SIGN_OUT[engine]);
     expect(call?.claudeFolder).toBe(engine === CLAUDE ? path.join(h.dataDir, "claude-signin") : undefined);
+    // Work and the other buttons wait for it, so it may not take long.
+    expect(call?.timeoutMs).toBe(30_000);
     expect(monitor.latest()?.engines[engine]).toBe(false);
     expect(hold()).toBeNull();
     expect(windows.opened).toEqual([]);
@@ -650,6 +664,26 @@ describe("disconnecting", () => {
     gate.open();
     await settle(GEMINI, "not-signed-in");
     expect(hold()).toEqual({ reason: "disconnect", engine: GEMINI });
+  });
+
+  it("does not call it a lost sign-in when a batch that waits for Continue is all there is", async () => {
+    saveBotSettings(h.db, "manager", { ...DEFAULT_MANAGER, executionMode: "step-by-step" });
+    const batchId = await startBatch();
+    while (await worker.runOnce()) {
+      // the first step
+    }
+    expect(h.pipeline.mustGetBatch(batchId).state).toBe("waiting");
+    await act(GEMINI, "disconnect");
+    await settle(GEMINI, "not-signed-in");
+    await refresh();
+    expect(hold()).toBeNull();
+    // Signed out somewhere else, it is one.
+    await act(GEMINI, "sign-in");
+    finishSignIn(GEMINI);
+    await settle(GEMINI, "connected");
+    signedIn[GEMINI] = false;
+    const res = await refresh();
+    expect(ConnectionsReportSchema.parse(res.json()).hold).toMatchObject({ reason: "sign-in-lost", engine: GEMINI });
   });
 
   it("keeps a pause for Claude, and lets one for Claude replace one for Gemini", async () => {
@@ -834,7 +868,7 @@ describe("checking again", () => {
   });
 
   it("asks for no quota while an API key is set for the app", async () => {
-    monitor = createEngineMonitor({ env: { ANTHROPIC_API_KEY: "made-up" }, platform: process.platform, homeDir: HOME, findExecutable: h.findExecutable, claudeStart: h.claudeStart, run, readTextFile: h.readTextFile, now: () => h.clock });
+    monitor = createEngineMonitor({ env: { ANTHROPIC_API_KEY: "made-up" }, platform: process.platform, homeDir: HOME, findExecutable: h.findExecutable, claudeStart: h.claudeStart, run, readTextFile: h.readTextFile, extraUsage: () => null, now: () => h.clock });
     await connect().refresh();
     for (const engine of BOTH) expect(started).not.toContain(QUOTA[engine]);
   });
@@ -907,6 +941,124 @@ describe("checking again", () => {
     // Another account may be signed in now, so the old numbers are gone.
     expect((await settle(CLAUDE, "connected")).quota).toBeNull();
     expect((await seeOne(GEMINI)).quota).not.toBeNull();
+  });
+});
+
+describe("usage credits in the Claude account", () => {
+  const PLAN = "Signed in with your Claude plan.";
+  const says = (extra: unknown): void => {
+    instead.set(QUOTA[CLAUDE], result({ stdout: claudeUsage({ extra }) }));
+  };
+  const row = async (): Promise<unknown> => (await send("GET", "/api/engines")).json<{ checks: { id: string; status: string }[] }>().checks.find((c) => c.id === "claude-extra-usage")?.status;
+
+  it("keep Claude off while they are on, and the card says why and what to do", async () => {
+    says(extraUsage(true));
+    await refresh();
+    const claude = await seeOne(CLAUDE);
+    expect(claude.state).toBe("connected");
+    expect(claude.detail).toMatch(/^Signed in, but Claude stays off for now\. Usage credits \(also called extra usage\) are on in Claude/);
+    expect(claude.fix).toBe('Turn off "Usage credits" in Claude under Settings > Usage, at https://claude.ai/settings/usage, then press Check again. Powsy never changes this setting itself.');
+    // What is left of the plan is still true.
+    expect(claude.quota).toHaveLength(2);
+    // The engine check that the rest of the app reads says the same at once.
+    expect(await row()).toBe("fail");
+    expect(monitor.latest()).toMatchObject({ ready: false, engines: { [CLAUDE]: false, [GEMINI]: true } });
+
+    says(extraUsage(false));
+    await refresh();
+    expect(await seeOne(CLAUDE)).toMatchObject({ state: "connected", detail: PLAN, fix: null });
+    expect(await row()).toBe("ok");
+    expect(monitor.latest()?.ready).toBe(true);
+  });
+
+  it.each<[string, () => RunResult | Error]>([
+    ["says nothing about them", () => result({ stdout: claudeUsage() })],
+    ["gives them in another shape", () => result({ stdout: claudeUsage({ extra: { enabled: true } }) })],
+    ["gives an answer that can't be read", () => result({ exitCode: 1, stdout: CHATTER })],
+    ["takes too long", () => result({ exitCode: null, timedOut: true })],
+    ["can't be started", () => new Error(CHATTER)],
+  ])("are never shown as off when Claude %s, and Claude goes on working", async (_what, answer) => {
+    instead.set(QUOTA[CLAUDE], answer());
+    await refresh();
+    const claude = await seeOne(CLAUDE);
+    expect(claude).toMatchObject({ state: "connected", detail: `${PLAN} Powsy couldn't check whether usage credits (also called extra usage) are on in Claude.` });
+    expect(claude.fix).toContain("https://claude.ai/settings/usage");
+    expect(await row()).toBe("warn");
+    expect(monitor.latest()).toMatchObject({ ready: true, engines: { [CLAUDE]: true } });
+    await startBatch();
+  });
+
+  it("say nothing on the card before Claude was asked, and looking doesn't ask", async () => {
+    says(extraUsage(true));
+    await monitor.run({ deep: false });
+    await see();
+    expect(await row()).toBeUndefined();
+    expect(await seeOne(CLAUDE)).toMatchObject({ detail: PLAN, fix: null });
+    expect(asked(QUOTA[CLAUDE])).toBe(0);
+  });
+
+  it("are unknown after a question that used some of the plan", async () => {
+    instead.set(QUOTA[CLAUDE], result({ stdout: claudeUsage({ extra: extraUsage(false), cost: { num_turns: 1 } }) }));
+    await refresh();
+    expect((await seeOne(CLAUDE)).detail).toContain("couldn't check whether usage credits");
+    await startBatch();
+    expect(asked(QUOTA[CLAUDE])).toBe(1);
+  });
+
+  it("are looked up before a batch starts, with nobody looking at AI Engines", async () => {
+    says(extraUsage(true));
+    await expect(startBatch()).rejects.toThrow(/^Usage credits \(also called extra usage\) are on in Claude.*Turn off "Usage credits"/);
+    expect(asked(QUOTA[CLAUDE])).toBe(1);
+    expect(hasOpenJobs(h.db)).toBe(false);
+    // The card knows it too now.
+    expect((await seeOne(CLAUDE)).detail).toContain("Claude stays off for now");
+  });
+
+  it("are asked about once when AI Engines was opened just before a batch", async () => {
+    says(extraUsage(false));
+    await refresh();
+    await startBatch();
+    expect(asked(QUOTA[CLAUDE])).toBe(1);
+  });
+
+  it("belong to the account: another one starts without a verdict", async () => {
+    says(extraUsage(true));
+    await refresh();
+    await act(CLAUDE, "switch");
+    await settle(CLAUDE, "signing-in");
+    finishSignIn(CLAUDE);
+    expect(await settle(CLAUDE, "connected")).toMatchObject({ detail: PLAN, fix: null, quota: null });
+    expect(await row()).toBeUndefined();
+    says(extraUsage(false));
+    await refresh();
+    expect(await row()).toBe("ok");
+  });
+
+  it("are not asked about while Claude is being signed out, also not by a batch start", async () => {
+    await monitor.run({ deep: false });
+    slow.set(QUOTA[CLAUDE], new Promise<void>(() => undefined));
+    const starting = startBatch();
+    await expect.poll(() => asked(QUOTA[CLAUDE])).toBe(1);
+    let stoppedFirst = false;
+    h.claude = (call) => {
+      const line = `${call.command} ${call.args.join(" ")}`;
+      if (line === SIGN_OUT[CLAUDE]) stoppedFirst = stopped.includes(QUOTA[CLAUDE]);
+      return usual(line);
+    };
+    await act(CLAUDE, "disconnect");
+    await starting;
+    await settle(CLAUDE, "not-signed-in");
+    expect(stoppedFirst).toBe(true);
+    // The batch that started in between waits for the user.
+    expect(hold()).toEqual({ reason: "disconnect", engine: CLAUDE });
+  });
+
+  it("can be asked about again after a refused sign-out", async () => {
+    await refresh();
+    expect((await act(CLAUDE, "sign-in")).statusCode).toBe(409);
+    says(extraUsage(true));
+    await refresh();
+    expect((await seeOne(CLAUDE)).detail).toContain("Claude stays off for now");
   });
 });
 
@@ -1024,6 +1176,20 @@ describe("closing the app", () => {
     expect(windows.opened).toEqual([]);
     expect(signedIn[CLAUDE]).toBe(true);
     expect(hold()).toEqual({ reason: "disconnect", engine: CLAUDE });
+  });
+
+  it.each(BOTH)("doesn't say that %s was signed out when the sign-out never ran, or failed", async (engine) => {
+    await startBatch();
+    instead.set(SIGN_OUT[engine], new Error("no"));
+    await act(engine, "disconnect");
+    await settle(engine, "connected");
+    expect(signedIn[engine]).toBe(true);
+    expect(hold()).toEqual({ reason: "disconnect", engine });
+    const name = engine === CLAUDE ? "Claude" : "Gemini";
+    await expect(h.pipeline.startBatch(undefined)).rejects.toMatchObject({
+      status: 409,
+      message: `Work is paused because you asked to sign out of ${name}. Your videos are safe. Press Resume first.`,
+    });
   });
 
   it.each(["the worker", "the connections"])("signs nobody out when only %s heard of the closing before the step ended", async (first) => {

@@ -48,6 +48,7 @@ export function SetupGuideModal({ onClosed }: { readonly onClosed: () => void })
             FFmpeg: on Windows run <Code>winget install Gyan.FFmpeg</Code>; on a Mac run <Code>brew install ffmpeg</Code>.
           </li>
           <li>Open AI Engines and press Sign in to Claude Code. For Gemini, press Sign in to Antigravity. A window opens; finish signing in there.</li>
+          <li>For Claude, turn off Usage credits (also called extra usage) at claude.ai/settings/usage. Powsy won&apos;t call Claude while they are on.</li>
           <li>
             For Gemini, turn off paid credits. Open a terminal (on Windows, press Start, type Terminal and press Enter). Type <Code>agy</Code> and press Enter. Type <Code>/config</Code> and press Enter, turn Use AI Credits off, then close the terminal. Powsy won&apos;t call Gemini while it is on.
           </li>

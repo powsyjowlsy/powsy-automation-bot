@@ -139,6 +139,8 @@ export class ProcessStartError extends Error {
 }
 
 const DEFAULT_MAX_OUTPUT = 4 * 1024 * 1024;
+/** How long a stopped program's output may stay open. A helper it started can keep it open for good. */
+const OUTPUT_GRACE_MS = 1000;
 
 class CappedBuffer {
   private readonly chunks: Buffer[] = [];
@@ -176,6 +178,7 @@ export function assertClaudeFolder(env: ChildEnv): void {
  * Runs a program with an argument array: no shell, no string commands, so file names
  * and AI output can never be interpreted as shell syntax. The child is killed on
  * timeout or abort, and every listener and timer is cleaned up before resolving.
+ * What the child started itself is not killed, but it can't hold up the answer either.
  */
 export function runProcess(command: string, options: RunOptions): Promise<RunResult> {
   return new Promise<RunResult>((resolve, reject) => {
@@ -202,8 +205,14 @@ export function runProcess(command: string, options: RunOptions): Promise<RunRes
       stdio: ["pipe", "pipe", "pipe"],
     });
 
+    let grace: NodeJS.Timeout | undefined;
     const kill = (): void => {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      // "close" waits for the output too, so it is closed from this side.
+      grace ??= setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, OUTPUT_GRACE_MS);
     };
 
     const timer = setTimeout(() => {
@@ -219,6 +228,7 @@ export function runProcess(command: string, options: RunOptions): Promise<RunRes
 
     const cleanup = (): void => {
       clearTimeout(timer);
+      clearTimeout(grace);
       options.signal?.removeEventListener("abort", onAbort);
     };
 

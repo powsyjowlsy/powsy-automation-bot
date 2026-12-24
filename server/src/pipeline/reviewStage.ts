@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Batch, BotParamsMap, EditReview, EngineId } from "@powsy/shared";
 import { REVIEW_JSON_SCHEMA, ReviewAnswerSchema, buildReviewPrompt, checkLength, editLength, judge, problemText, reEditReason, reviewFrameTimes, type ReviewAnswer, type ReviewMaterial } from "../bots/rvs.js";
 import { inTransaction, type Db } from "../db/database.js";
-import { BudgetExhaustedError, EngineFailedError, EngineSetupError, QuotaError, SignInLostError, callEngine, chooseEngine } from "../engines/engineCalls.js";
+import { BudgetExhaustedError, EngineFailedError, EngineSetupError, QuotaError, WorkPausedError, callEngine, chooseEngine } from "../engines/engineCalls.js";
 import { countReEdits, finalEdit, setEditResult, setEditReview, type StoredEdit } from "../media/edits.js";
 import { extractFramesAt } from "../media/ffmpeg.js";
 import { mediaDirs } from "../media/paths.js";
@@ -101,7 +101,7 @@ async function editAgain(tools: EditorTools, { video, batch, params }: ReviewJob
     await makeEdit(tools, { video, batch, params, trim: change.trim, startAtMs: change.startAtMs, captions, maxLengthMs: params.rvs.maxDurationSec * 1000, reason: reEditReason(problems) }, signal);
     return true;
   } catch (err) {
-    if (signal.aborted || err instanceof QuotaError || err instanceof BudgetExhaustedError || err instanceof SignInLostError) throw err;
+    if (signal.aborted || err instanceof QuotaError || err instanceof BudgetExhaustedError || err instanceof WorkPausedError) throw err;
     const now = deps.now();
     const made = { outputPath: edit.outputPath, result: { ...result, notes: [...result.notes.slice(0, MAX_NOTES - 1), RE_EDIT_FAILED_NOTE] } };
     inTransaction(deps.db, () => {

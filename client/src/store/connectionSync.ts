@@ -49,6 +49,12 @@ export function connectConnections(store: StoreApi<AppState>, page: Document = d
     }
   };
 
+  /** A plain check. The quota can wait until somebody opens AI Engines. */
+  const checkAccounts = async (): Promise<void> => {
+    await store.getState().checkEngines("refresh");
+    if (!stopped) await store.getState().loadConnections();
+  };
+
   /** What has to be asked again when the report changes. */
   const follow = (before: ConnectionsReport | null, after: ConnectionsReport): void => {
     let settled = false;
@@ -63,9 +69,11 @@ export function connectConnections(store: StoreApi<AppState>, page: Document = d
       if (signingIn.delete(engine) && state === "connected" && !detail.includes("didn't close")) signedIn = true;
     }
     const { hold } = after;
-    const lost = hold?.reason === "sign-in-lost" && hold.at !== before?.hold?.at;
-    // The quota is only asked for on a refresh, and a lost account shows only after one.
-    if (signedIn || lost) void store.getState().refreshConnections();
+    const found = hold !== null && hold.reason !== "disconnect" && hold.at !== before?.hold?.at;
+    // The person who just signed in is looking at the card, so the quota is asked for too.
+    if (signedIn) void store.getState().refreshConnections();
+    // A bot can find the reason for a pause before any check does, and the cards show what a check found.
+    else if (found) void checkAccounts();
     // The engine report behind the top bar is new once an account has settled.
     else if (settled) void store.getState().checkEngines("cached");
   };

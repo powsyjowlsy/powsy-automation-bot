@@ -1,10 +1,24 @@
-import type { EngineId } from "@powsy/shared";
+import type { EngineId, Hold } from "@powsy/shared";
 import { useRef, useState, type ReactElement } from "react";
 import { FailIcon, WarnIcon } from "../icons";
 import { useKeepFocus } from "../lib/useKeepFocus";
 import { useAppStore } from "../store/useAppStore";
 
 const NAMES: Readonly<Record<EngineId, string>> = { "claude-cli": "Claude", "antigravity-cli": "Gemini" };
+
+function messageFor({ reason, engine }: Hold): string {
+  const safe = "Your videos are safe.";
+  switch (reason) {
+    case "sign-in-lost":
+      return `Work is paused because ${NAMES[engine]} was signed out. ${safe}`;
+    case "disconnect":
+      // The sign-out can still fail or never run, so it isn't called done.
+      return `Work is paused because you asked to sign out of ${NAMES[engine]}. ${safe}`;
+    case "extra-usage":
+      // Nothing in Powsy itself can turn them off, so the banner says where to go.
+      return `Work is paused because usage credits (extra usage) are on in Claude. ${safe} Turn them off in Claude under Settings > Usage, then press Resume.`;
+  }
+}
 
 /** Shown above every view while all work is paused. */
 export function HoldBanner(): ReactElement {
@@ -20,7 +34,7 @@ export function HoldBanner(): ReactElement {
   const [wasHeld, setWasHeld] = useState(false);
   if (hold !== null && !wasHeld) setWasHeld(true);
 
-  const message = hold === null ? "" : `Work is paused because ${NAMES[hold.engine]} was signed out. Your videos are safe.`;
+  const message = hold === null ? "" : messageFor(hold);
   const resume = (label: string, className: string): ReactElement => (
     <button
       type="button"

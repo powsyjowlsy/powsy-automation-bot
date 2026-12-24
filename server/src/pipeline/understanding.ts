@@ -2,10 +2,12 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { MediaUnderstandingSchema, type Batch, type BotId, type BotParamsMap, type EngineReport, type MediaUnderstanding, type Transcript } from "@powsy/shared";
 import { CANNOT_HEAR, UNDERSTAND_JSON_SCHEMA, claudeFramesPrompt, geminiUnderstandPrompt } from "../bots/understand.js";
-import { EngineFailedError, EngineSetupError, callEngine, type CallContext } from "../engines/engineCalls.js";
+import { NOT_SIGNED_IN } from "../engines/cli.js";
+import { EngineFailedError, EngineSetupError, SignInLostError, callEngine, type CallContext } from "../engines/engineCalls.js";
 import { extractFrames } from "../media/ffmpeg.js";
 import { mediaDirs } from "../media/paths.js";
 import { getTranscript, saveTranscript, type StoredVideo } from "../media/videos.js";
+import { isGeminiLost } from "./geminiUse.js";
 import { toolPath, type PipelineDeps, type StageLog } from "./stage.js";
 
 /*
@@ -34,8 +36,11 @@ export class Understanding {
     private readonly log: StageLog,
   ) {}
 
+  /** Throws SignInLostError when a check found Gemini signed out after the work began with it. */
   async engineReport(): Promise<EngineReport> {
-    return this.deps.engines.latest() ?? (await this.deps.engines.run({ deep: false }));
+    const report = this.deps.engines.latest() ?? (await this.deps.engines.run({ deep: false }));
+    if (isGeminiLost(this.deps.db, this.deps.engines.accounts())) throw new SignInLostError(NOT_SIGNED_IN, "antigravity-cli", false);
+    return report;
   }
 
   /** The report as the pipeline should use it: Gemini off if it already failed to start on this one. */

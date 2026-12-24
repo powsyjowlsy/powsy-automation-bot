@@ -25,11 +25,11 @@ Powsy is an independent app. Anthropic and Google did not make or approve it.
 | --- | --- |
 | Node.js 22.13 or newer (LTS). No C++ build tools needed | https://nodejs.org |
 | FFmpeg and ffprobe on your PATH | macOS: `brew install ffmpeg`. Windows: `winget install Gyan.FFmpeg` |
-| Claude Code | Use the native installer: https://code.claude.com/docs/en/setup. On Windows the app needs `claude.exe`; the npm `.cmd` shim is not supported |
+| Claude Code | Use the native installer: https://code.claude.com/docs/en/setup. On Windows the app needs `claude.exe`; the npm `.cmd` shim is not supported. Keep **Usage credits** (also called extra usage) off at https://claude.ai/settings/usage: the app won't call Claude while they are on, and says so when it can't check |
 | Antigravity CLI (optional) | Install from https://antigravity.google/docs/cli/install. Once signed in, Gemini is used straight away: its first real call is the test, and if it fails Claude takes over until you fix it and press **Check again**. Keep **Use AI Credits** off in Antigravity's settings: the app won't call agy unless `~/.gemini/config/config.json` says it is off |
 | Claude in Chrome extension | Needed for posting |
 
-**Do not set `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`.** Any of them switches a CLI from your subscription to pay-per-use API billing. The app refuses to run bots while one is set, and never passes them to child processes.
+**Do not set `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`.** Any of them switches a CLI from your Claude plan or your Google AI plan to pay-per-use API billing. The app refuses to run bots while one is set, and never passes them to child processes.
 
 ## Run it
 

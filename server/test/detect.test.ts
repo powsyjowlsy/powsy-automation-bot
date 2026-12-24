@@ -1,5 +1,7 @@
+import { EngineReportSchema } from "@powsy/shared";
 import { describe, expect, it } from "vitest";
-import { createEngineMonitor, detectEngines, type DetectDeps } from "../src/engines/detect.js";
+import { createEngineMonitor, detectEngines, usesOwnPlan, type MonitorDeps } from "../src/engines/detect.js";
+import type { ExtraUsage } from "../src/engines/quota.js";
 import { findTool } from "../src/proc/findTool.js";
 import { childEnv, type RunOptions, type RunResult } from "../src/proc/run.js";
 import { fileError } from "./harness.js";
@@ -25,17 +27,20 @@ interface Fake {
   /** Antigravity CLI's own settings.json. Left out, there is none. */
   agySettings?: string;
   claudeStartFails?: boolean;
+  /** What Claude last said about usage credits. Left out, it was not asked. */
+  extraUsage?: ExtraUsage;
   calls?: string[];
   /** The Claude folder given to each start, with the program's path. */
   folders?: (readonly [string, string | undefined])[];
 }
 
-function deps(f: Fake = {}): DetectDeps {
+function deps(f: Fake = {}): MonitorDeps {
   const found = f.found ?? { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: null };
   return {
     env: f.env ?? {},
     platform: "darwin",
     homeDir: HOME,
+    extraUsage: () => f.extraUsage ?? null,
     now: () => new Date("2026-12-21T00:00:00Z"),
     findExecutable: (name) => Promise.resolve(found[name] ?? null),
     claudeStart: () => {
@@ -126,10 +131,24 @@ describe("detectEngines", () => {
     expect(byId(r, "claude-login")?.status).toBe("fail");
   });
 
-  it("warns when the login status cannot be read", async () => {
-    const r = await detectEngines(deps({ auth: result({ exitCode: 0, stdout: "garbage" }) }), quick);
-    expect(byId(r, "claude-login")?.status).toBe("warn");
-    expect(r.ready).toBe(true);
+  it("calls the plans by the same names as the cards", async () => {
+    const good = await detectEngines(deps(), quick);
+    expect(byId(good, "claude-login")?.detail).toBe("Signed in with your Claude plan.");
+    expect(byId(good, "api-keys-env")?.detail).toBe("No API key variables are set, so AI work uses your Claude plan and your Google AI plan.");
+    const withKey = await detectEngines(deps({ env: { GEMINI_API_KEY: "made-up" } }), quick);
+    expect(byId(withKey, "api-keys-env")?.detail).toBe("GEMINI_API_KEY is set. A CLI that sees one bills API usage instead of your Claude plan or your Google AI plan.");
+  });
+
+  it.each<[string, RunResult | Error]>([
+    ["can't be read", result({ exitCode: 0, stdout: "garbage" })],
+    ["comes too late", result({ exitCode: null, timedOut: true })],
+    ["never comes, because Claude can't be started", new Error("no")],
+  ])("gives Claude no work when the login status %s, because it could be any account", async (_what, auth) => {
+    const r = await detectEngines(deps({ auth }), quick);
+    expect(byId(r, "claude-login")?.status).toBe("fail");
+    expect(byId(r, "claude-login")?.fix).not.toBeNull();
+    expect(r.engines["claude-cli"]).toBe(false);
+    expect(r.ready).toBe(false);
   });
 
   it("fails both Claude checks when claude is missing", async () => {
@@ -185,9 +204,28 @@ describe("detectEngines", () => {
 
     const agyFound = { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: "/bin/agy" };
 
-    it("keeps Gemini off when paid AI credits are on, even after a good test prompt", async () => {
+    it.each<[string, Fake]>([
+      ["paid AI credits are on", { agyConfig: JSON.stringify({ userSettings: { useAiCredits: true } }) }],
+      ["the other credits switch is on", { agySettings: JSON.stringify({ useG1Credits: true }) }],
+      ["it uses an API key", { agySettings: JSON.stringify({ modelProvider: "gemini" }) }],
+      ["it uses a Google Cloud account", { agyConfig: JSON.stringify({ userSettings: { useAiCredits: false, enableAdc: true } }) }],
+      ["the setting is missing", { agyConfig: JSON.stringify({ userSettings: {} }) }],
+      ["the settings can't be read", { agyConfig: new Error("EACCES") }],
+    ])("sends no test prompt when %s, because it could be billed", async (_label, files) => {
+      const calls: string[] = [];
+      await detectEngines(deps({ found: agyFound, calls, ...files }), deep);
+      expect(calls.filter((c) => c.startsWith("/bin/agy"))).toEqual(["/bin/agy login --status"]);
+    });
+
+    it("says that nobody is signed in when a test can't be sent either", async () => {
+      const r = await detectEngines(deps({ found: agyFound, agyConfig: "{oops", agyLogin: result({ exitCode: 1 }) }), deep);
+      expect(byId(r, "antigravity")?.detail).toContain("not signed in");
+    });
+
+    it("keeps Gemini off when paid AI credits are on, and says that no test prompt was sent", async () => {
       const r = await detectEngines(deps({ found: agyFound, agyConfig: JSON.stringify({ userSettings: { useAiCredits: true } }) }), deep);
-      expect(byId(r, "antigravity")?.status).toBe("ok");
+      expect(byId(r, "antigravity")?.status).toBe("warn");
+      expect(byId(r, "antigravity")?.detail).toContain("No test prompt was sent");
       expect(byId(r, "agy-credits")?.status).toBe("fail");
       expect(byId(r, "agy-credits")?.fix).toContain("/config");
       expect(r.engines["antigravity-cli"]).toBe(false);
@@ -214,6 +252,13 @@ describe("detectEngines", () => {
       const r = await detectEngines(deps({ found: agyFound, agyConfig }), deep);
       expect(byId(r, "agy-credits")?.status).toBe("warn");
       expect(r.engines["antigravity-cli"]).toBe(false);
+    });
+
+    it("says that nobody is signed in when that is why the test prompt failed", async () => {
+      const calls: string[] = [];
+      const r = await detectEngines(deps({ found: agyFound, calls, agy: result({ exitCode: 1, stderr: "Authentication required." }), agyLogin: result({ exitCode: 1 }) }), deep);
+      expect(byId(r, "antigravity")?.detail).toBe("Antigravity CLI is installed but not signed in.");
+      expect(calls.filter((c) => c.startsWith("/bin/agy")).at(-1)).toBe("/bin/agy login --status");
     });
 
     it("explains the empty-output bug", async () => {
@@ -287,6 +332,72 @@ describe("createEngineMonitor", () => {
     expect((await monitor.run(quick)).checks.find((c) => c.id === "ffmpeg")?.status).toBe("fail");
     installed.add("/opt/homebrew/bin/ffmpeg");
     expect((await monitor.run(quick)).checks.find((c) => c.id === "ffmpeg")?.status).toBe("ok");
+  });
+
+  describe("usage credits in the Claude account", () => {
+    const row = (r: Awaited<ReturnType<typeof detectEngines>> | null) => r?.checks.find((c) => c.id === "claude-extra-usage");
+
+    it("keep Claude off while they are on, and say how to turn them off", async () => {
+      const seen: boolean[] = [];
+      const monitor = createEngineMonitor(deps({ extraUsage: "on", found: { claude: "/bin/claude", ffmpeg: "/bin/ffmpeg", ffprobe: "/bin/ffprobe", agy: "/bin/agy" } }), (r) => {
+        seen.push(r.ready);
+      });
+      const r = await monitor.run(quick);
+      expect(r.ready).toBe(false);
+      expect(r.engines).toEqual({ "claude-cli": false, "antigravity-cli": true });
+      expect(row(r)).toMatchObject({ status: "fail", required: true });
+      expect(row(r)?.detail).toContain("Usage credits (also called extra usage) are on");
+      expect(row(r)?.fix).toContain('Turn off "Usage credits" in Claude under Settings > Usage, at https://claude.ai/settings/usage');
+      expect(seen).toEqual([false]);
+      expect(EngineReportSchema.safeParse(r).success).toBe(true);
+    });
+
+    it("don't block Claude when they are off, or when that is unknown", async () => {
+      const off = await createEngineMonitor(deps({ extraUsage: "off" })).run(quick);
+      expect(off).toMatchObject({ ready: true, engines: { "claude-cli": true } });
+      expect(row(off)?.status).toBe("ok");
+      const unknown = await createEngineMonitor(deps({ extraUsage: "unknown" })).run(quick);
+      expect(unknown).toMatchObject({ ready: true, engines: { "claude-cli": true } });
+      expect(row(unknown)?.status).toBe("warn");
+      expect(row(unknown)?.detail).toContain("couldn't check");
+    });
+
+    it("are not mentioned before Claude was asked, or without a sign-in with a Claude plan", async () => {
+      expect(row(await createEngineMonitor(deps()).run(quick))).toBeUndefined();
+      for (const authMethod of ["none", "api_key"]) {
+        const monitor = createEngineMonitor(deps({ extraUsage: "on", auth: result({ stdout: JSON.stringify({ authMethod }) }) }));
+        expect(row(await monitor.run(quick))).toBeUndefined();
+      }
+    });
+
+    it("show in the last report as soon as Claude was asked, without another check", async () => {
+      const calls: string[] = [];
+      const fake: Fake = { calls };
+      const monitor = createEngineMonitor(deps(fake));
+      const first = await monitor.run(quick);
+      expect(monitor.latest()).toBe(first);
+      const before = calls.length;
+      fake.extraUsage = "on";
+      expect(monitor.latest()).toMatchObject({ ready: false, engines: { "claude-cli": false } });
+      // The pipeline tells reports apart by which object it gets.
+      expect(monitor.latest()).toBe(monitor.latest());
+      fake.extraUsage = "off";
+      expect(monitor.latest()).toMatchObject({ ready: true, engines: { "claude-cli": true } });
+      expect(calls).toHaveLength(before);
+    });
+
+    it("are only asked about an account that uses its own plan, and never with an API key set", async () => {
+      const using = async (fake: Fake): Promise<boolean> => {
+        const monitor = createEngineMonitor(deps(fake));
+        expect(usesOwnPlan(monitor, "claude-cli")).toBe(false);
+        await monitor.run(quick);
+        return usesOwnPlan(monitor, "claude-cli");
+      };
+      expect(await using({})).toBe(true);
+      expect(await using({ env: { ANTHROPIC_API_KEY: "made-up" } })).toBe(false);
+      for (const authMethod of ["none", "api_key", "oauth_token", "third_party"]) expect(await using({ auth: result({ stdout: JSON.stringify({ authMethod }) }) })).toBe(false);
+      expect(await using({ auth: result({ exitCode: null, timedOut: true }) })).toBe(false);
+    });
   });
 
   it("reports every run to the callback", async () => {

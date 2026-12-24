@@ -32,6 +32,7 @@ export const ENGINE_CHECK_IDS = [
   "api-keys-env",
   "claude-installed",
   "claude-login",
+  "claude-extra-usage",
   "antigravity",
   "ffmpeg",
   "ffprobe",
