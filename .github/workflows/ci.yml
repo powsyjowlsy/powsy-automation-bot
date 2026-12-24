@@ -28,3 +28,28 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+
+  # Builds the Windows installer and tries it on this machine. Nothing it makes is kept.
+  installer:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Check Inno Setup
+        run: |
+          $keys = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
+                  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
+                  'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1'
+          $found = $keys | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $found) { throw 'Inno Setup 6 is not on this machine.' }
+          $version = [version](Get-ItemProperty $found).DisplayVersion
+          Write-Host "Inno Setup $version on image $env:ImageVersion"
+          if ($version -lt [version]'6.7' -or $version.Major -ne 6) { throw 'Inno Setup 6.7 or newer within 6 is needed.' }
+      - run: npm ci
+      - run: npm run package:windows
+      - run: ./packaging/windows/check-installer.ps1
