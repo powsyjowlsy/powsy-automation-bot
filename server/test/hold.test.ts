@@ -286,7 +286,7 @@ describe("a batch that loses the Gemini sign-in", () => {
   /** Where Gemini works, and which settings give it that work. */
   const places = [
     ["listening", isListening, () => undefined],
-    ["the caption timing", isTiming, () => saveBotSettings(h.db, "editor", { ...DEFAULT_EDITOR, burnCaptions: { enabled: true, stylePreset: "clean" } })],
+    ["the caption timing", isTiming, () => saveBotSettings(h.db, "editor", { ...DEFAULT_EDITOR, burnCaptions: { ...DEFAULT_EDITOR.burnCaptions, enabled: true } })],
     ["the review", isReview, () => saveBotSettings(h.db, "rvs", { ...DEFAULT_RVS, assignedEngine: "antigravity-cli" })],
     ["writing captions", isWriting, () => saveBotSettings(h.db, "seo", { ...DEFAULT_SEO, assignedEngine: "antigravity-cli" })],
   ] as const;
@@ -367,7 +367,7 @@ describe("a batch that loses the Gemini sign-in", () => {
   });
 
   it("keeps the review and the first clip when a re-edit finds Gemini signed out", async () => {
-    saveBotSettings(h.db, "editor", { ...DEFAULT_EDITOR, burnCaptions: { enabled: true, stylePreset: "clean" } });
+    saveBotSettings(h.db, "editor", { ...DEFAULT_EDITOR, burnCaptions: { ...DEFAULT_EDITOR.burnCaptions, enabled: true } });
     // 12.5 s with one quiet stretch. A clip without that stretch is 10.7 s long.
     let cut = false;
     h.probe = (file) =>
@@ -536,7 +536,7 @@ describe("a Gemini sign-in that a check finds lost", () => {
     ["the caption timing", "editor"],
     ["the review", "rvs"],
   ] as const)("puts a step back that had already begun when the check ran, before %s", async (_what, bot) => {
-    if (bot === "editor") saveBotSettings(h.db, "editor", { ...DEFAULT_EDITOR, burnCaptions: { enabled: true, stylePreset: "clean" } });
+    if (bot === "editor") saveBotSettings(h.db, "editor", { ...DEFAULT_EDITOR, burnCaptions: { ...DEFAULT_EDITOR.burnCaptions, enabled: true } });
     if (bot === "rvs") saveBotSettings(h.db, "rvs", { ...DEFAULT_RVS, assignedEngine: "antigravity-cli" });
     const batch = await h.pipeline.startBatch([await load("one")]);
     while (openJobs(batch.id)[0]?.bot !== bot && (await worker.runOnce())) {

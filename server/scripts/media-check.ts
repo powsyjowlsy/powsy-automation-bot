@@ -8,10 +8,12 @@ import os from "node:os";
 import path from "node:path";
 import { DEFAULT_EDITOR, type EditorParams } from "@powsy/shared";
 import { z } from "zod";
+import { defaultRepoRoot } from "../src/config.js";
 import { sourceToEditedMs } from "../src/editing/cuts.js";
 import { HDR_NOTE } from "../src/editing/graph.js";
 import { SILENT_NOTE } from "../src/editing/loudness.js";
 import { renderEdit, type RenderedEdit, type RenderEditInput } from "../src/editing/render.js";
+import { FontStore } from "../src/fonts/store.js";
 import { extractAudio } from "../src/media/ffmpeg.js";
 import { probeFile } from "../src/media/probe.js";
 import { findExecutable, runProcess } from "../src/proc/run.js";
@@ -25,6 +27,7 @@ const found = async (name: string): Promise<string> => {
 const ffmpeg = await found("ffmpeg");
 const ffprobe = await found("ffprobe");
 const dir = await mkdtemp(path.join(os.tmpdir(), "powsy-media-"));
+const fonts = new FontStore({ builtIn: path.join(defaultRepoRoot(), "server", "fonts"), downloaded: dir });
 const signal = new AbortController().signal;
 const file = (name: string): string => path.join(dir, name);
 
@@ -65,7 +68,7 @@ async function edit(name: string, source: string, options: Options = {}): Promis
   const [width = 540, height = 960] = (options.size ?? "540x960").split("x").map(Number);
   const before = await hash(source);
   const made = await renderEdit(
-    { run: runProcess, ffmpeg, ffprobe, signal },
+    { run: runProcess, ffmpeg, ffprobe, fonts, signal },
     {
       source,
       settings: { ...DEFAULT_EDITOR, resolution: { width, height }, ...options.settings },
@@ -228,6 +231,37 @@ async function captions(): Promise<void> {
     made.result.captionsBurned && shown.every((f) => f.count > 300 && f.outside === 0) && hidden.every((f) => f.count === 0),
     "captions",
     `white pixels during the lines ${shown.map((f) => f.count).join(", ")}, between them ${hidden.map((f) => f.count).join(", ")}`,
+  );
+}
+
+/** The columns and rows between which a frame has white in it. */
+async function whiteArea(source: string, seconds: number): Promise<{ wide: number; high: number; middle: number }> {
+  const at = await frame(source, seconds);
+  const [xs, ys]: [number[], number[]] = [[], []];
+  for (let y = 0; y < 960; y++) {
+    for (let x = 0; x < 540; x++) {
+      if (!at(x, y).every((c) => c > 200)) continue;
+      xs.push(x);
+      ys.push(y);
+    }
+  }
+  const [left, right] = [xs.reduce((a, b) => Math.min(a, b), 540), xs.reduce((a, b) => Math.max(a, b), 0)];
+  const [top, bottom] = [ys.reduce((a, b) => Math.min(a, b), 960), ys.reduce((a, b) => Math.max(a, b), 0)];
+  return { wide: right - left + 1, high: bottom - top + 1, middle: (top + bottom) / 2 };
+}
+
+/** The white card grows from its middle, and ends as it is drawn without an animation. */
+async function captionPop(): Promise<void> {
+  const source = await clip("pop.mp4", flat("540x960", 2), tone(2));
+  const lines = [{ startSec: 0.5, endSec: 1.8, text: "Sulit na sulit ito mga besh, \u20b199 lang ang bawat piraso" }];
+  const card = { ...DEFAULT_EDITOR.burnCaptions, enabled: true, stylePreset: "card", font: "poppins" } as const;
+  const still = await edit("pop-still", source, { captions: { lines }, settings: { burnCaptions: card } });
+  const pop = await edit("pop", source, { captions: { lines }, settings: { burnCaptions: { ...card, animation: "pop" } } });
+  const [end, grown, small] = [await whiteArea(still.outputPath, 1.2), await whiteArea(pop.outputPath, 1.2), await whiteArea(pop.outputPath, 0.61)];
+  report(
+    end.wide === grown.wide && end.high === grown.high && small.wide < grown.wide && small.wide > grown.wide * 0.8 && Math.abs(small.middle - grown.middle) <= 2,
+    "captions, pop",
+    `the card grew from ${small.wide} x ${small.high} to ${grown.wide} x ${grown.high}; without the animation it is ${end.wide} x ${end.high}`,
   );
 }
 
@@ -439,6 +473,7 @@ try {
     ["loudness, loud", () => loudness("loud", "sine=frequency=440:sample_rate=48000:duration=12,volume=7")],
     ["loudness, even", () => loudness("even", tone(12))],
     ["captions", captions],
+    ["captions, pop", captionPop],
     ["watermark", watermark],
     ["rotated clip", rotated],
     ["HDR clip", hdrAndLocation],

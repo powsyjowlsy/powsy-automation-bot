@@ -12,6 +12,7 @@ import { ClaudeUsage } from "../src/engines/claudeUsage.js";
 import { Connections, type ConnectionsDeps } from "../src/engines/connections.js";
 import { usesOwnPlan, type AccountMonitor, type Accounts } from "../src/engines/detect.js";
 import { Pipeline } from "../src/pipeline/orchestrator.js";
+import { fakeFonts } from "./fakeFonts.js";
 import type { RunOptions, RunResult } from "../src/proc/run.js";
 import type { SignInWindow, SignInWindowOptions, WindowEnd } from "../src/proc/signInWindow.js";
 
@@ -231,6 +232,7 @@ export function createHarness(migrations: readonly Migration[] = MIGRATIONS, sto
       db: h.db,
       dataDir,
       engines: h.engines,
+      fonts: { forCaptions: () => Promise.resolve(fakeFonts()) },
       run: h.run,
       findExecutable: h.findExecutable,
       claudeStart: h.claudeStart,

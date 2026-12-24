@@ -11,6 +11,7 @@ import { ClaudeUsage } from "./engines/claudeUsage.js";
 import { Connections } from "./engines/connections.js";
 import { createEngineMonitor, usesOwnPlan } from "./engines/detect.js";
 import { logEngineReport } from "./engines/logReport.js";
+import { FontStore } from "./fonts/store.js";
 import { afterEngineCheck } from "./pipeline/geminiUse.js";
 import { Pipeline } from "./pipeline/orchestrator.js";
 import { Worker } from "./pipeline/worker.js";
@@ -98,6 +99,7 @@ async function main(): Promise<void> {
       db,
       dataDir: config.dataDir,
       engines,
+      fonts: new FontStore({ builtIn: config.fontsDir, downloaded: path.join(config.dataDir, "fonts") }),
       run: runProcess,
       findExecutable: find,
       claudeStart,

@@ -2,8 +2,8 @@ import type { KeepRange } from "@powsy/shared";
 
 /*
  * FFmpeg filter graphs and argument lists. Only numbers go into a graph: every file is
- * named by its own argument, apart from captions.ass, which FFmpeg finds in its
- * working folder.
+ * named by its own argument, apart from captions.ass and the fonts folder, which FFmpeg
+ * finds in its working folder.
  */
 
 export const HDR_NOTE = "This HDR clip may look washed out: this FFmpeg has no HDR filters.";
@@ -85,7 +85,7 @@ export function videoGraph(input: VideoGraphInput): string {
   if (input.watermark) {
     graph += `[m];[1:v]scale=${even(width * 0.18)}:-2[w];[m][w]overlay=W-w-${Math.round(width * 0.05)}:${Math.round(height * 0.08)}`;
   }
-  if (input.captions) graph += ",ass=captions.ass";
+  if (input.captions) graph += ",ass=captions.ass:fontsdir=fonts";
   return `${graph},format=yuv420p[v]`;
 }
 
